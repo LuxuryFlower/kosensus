@@ -9,7 +9,7 @@
  ],
  "latent_factors": [
   {"id": "tech", "label": "새 기술 수용성",
-   "drivers": [{"attribute": "age_band", "weights": {"19~29세": 0.6, "30대": 0.4, "40대": 0.1, "60대": -0.4, "70대 이상": -0.9}},
+   "drivers": [{"attribute": "age_band", "weights": {"20대": 0.6, "30대": 0.4, "40대": 0.1, "60대": -0.4, "70대 이상": -0.9}},
                {"attribute": "education_level", "weights": {"대학원": 0.3, "4년제 대학교": 0.2, "중학교": -0.3, "초등학교": -0.5, "무학": -0.6}}]}
  ],
  "questions": [
@@ -51,7 +51,7 @@
    "ask_if": {"question": "Q1", "in": [1, 2, 3]},
    "text": "AI 서비스 유료 이용에 한 달 최대 얼마까지 낼 수 있습니까?",
    "rubric": {"dist": "lognormal", "center": 9000, "spread": 0.7, "min": 0, "round": 1000,
-              "drivers": [{"attribute": "age_band", "factors": {"19~29세": 0.8, "30대": 1.2, "40대": 1.15, "60대": 0.8}}]}},
+              "drivers": [{"attribute": "age_band", "factors": {"20대": 0.8, "30대": 1.2, "40대": 1.15, "60대": 0.8}}]}},
   {"id": "Q7", "number": "문7", "section": "S2", "type": "single",
    "text": "AI 서비스와 관련해 가장 걱정되는 점은 무엇입니까?",
    "options": [{"code": 1, "label": "개인정보 유출"}, {"code": 2, "label": "잘못된 정보"}, {"code": 3, "label": "일자리 감소"}, {"code": 4, "label": "사람 사이 관계 약화"}, {"code": 5, "label": "기타"}],

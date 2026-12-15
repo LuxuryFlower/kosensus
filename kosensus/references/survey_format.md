@@ -10,7 +10,7 @@
   "sections": [{"id": "S1", "title": "Ⅰ. 기후변화와 자연재해에 대한 인식"}],
   "latent_factors": [
     {"id": "concern", "label": "기후위기 우려",
-     "drivers": [{"attribute": "age_band", "weights": {"19~29세": 0.2, "70대 이상": -0.1}}]}
+     "drivers": [{"attribute": "age_band", "weights": {"20대": 0.2, "70대 이상": -0.1}}]}
   ],
   "questions": [ ... ]
 }

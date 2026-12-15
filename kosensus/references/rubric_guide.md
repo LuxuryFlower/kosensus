@@ -14,7 +14,7 @@
 
 ## 쓸 수 있는 페르소나 속성
 
-`sex`(남자/여자), `age_band`(19~29세, 30대, 40대, 50대, 60대, 70대 이상), `province`(17개 시도), `region_group`(수도권, 충청권, 호남권, 대경권, 동남권, 강원권, 제주권), `occupation_group`(직업군), `education_level`(무학, 초등학교, 중학교, 고등학교, 2~3년제 전문대학, 4년제 대학교, 대학원), `marital_status`(배우자있음, 미혼, 사별, 이혼), `family_group`, `occupation`(직업명 원문).
+`sex`(남자/여자), `age_band`(20대(19세 포함), 30대, 40대, 50대, 60대, 70대 이상), `province`(17개 시도), `region_group`(수도권, 충청권, 호남권, 대경권, 동남권, 강원권, 제주권), `occupation_group`(직업군), `education_level`(무학, 초등학교, 중학교, 고등학교, 2~3년제 전문대학, 4년제 대학교, 대학원), `marital_status`(배우자있음, 미혼, 사별, 이혼), `family_group`, `occupation`(직업명 원문).
 
 값은 `python scripts/kosensus.py options` 로 정확한 표기를 확인한다. 없는 값을 쓰면 효과가 없다(검사기가 속성 이름은 잡지만 값 오타는 못 잡음).
 
@@ -35,7 +35,7 @@
 ```json
 "rubric": {
   "mean": 3.9, "sd": 0.9,
-  "drivers": [{"attribute": "age_band", "weights": {"19~29세": 0.2, "70대 이상": -0.2}}],
+  "drivers": [{"attribute": "age_band", "weights": {"20대": 0.2, "70대 이상": -0.2}}],
   "answer_drivers": [{"question": "Q21", "weights": {"1": 0.3, "3": -0.3}}],
   "latent": [{"factor": "concern", "loading": 0.5}],
   "dk_rate": 0.06,
@@ -109,7 +109,7 @@
 - 성별·연령: 페르소나 값을 그대로 따르도록 큰 가감을 준다.
   `single` 성별: `"base_logits": {"1": 0, "2": 0}`, `"drivers": [{"attribute": "sex", "option_weights": {"남자": {"1": 9}, "여자": {"2": 9}}}]`
 - 소속·경력·담당 업무처럼 페르소나에 없는 것: `occupation`·`age_band` 로 그럴듯하게 정한다.
-  예) 경력 '20년 이상'은 50대 이상에서 로짓 +1.5, 19~29세에서 -4.
+  예) 경력 '20년 이상'은 50대 이상에서 로짓 +1.5, 20대에서 -4.
   예) 소속 '설계·엔지니어링 업체'는 직업명에 '토목'이 든 사람에게 +2. `occupation` 값은 직업명 원문이므로 options 의 `occupation_search` 결과에서 정확한 이름을 골라 쓴다.
 
 ## 전문가 모드에서 특히

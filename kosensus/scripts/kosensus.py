@@ -1,5 +1,7 @@
 """kosensus 명령줄 도구. 파이썬 3.9 이상, 추가 설치 없음.
 
+  python kosensus.py selector [--text]                       # 응답자 조건 선택 화면(인원 표시)
+  python kosensus.py parse-selection --text "지역: 서울 · 성별: 여자" --out filters.json
   python kosensus.py options  [--filters f.json] [--search 토목,건설]
   python kosensus.py validate --survey survey.json
   python kosensus.py run      --survey survey.json --filters f.json --n 300 --seed 1 --out 결과폴더
@@ -19,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from personas import DIMENSIONS, PersonaPool  # noqa: E402
 from simulate import validate, simulate  # noqa: E402
 import report as rep  # noqa: E402
+import selector as sel  # noqa: E402
 
 VERSION = "0.1.0"
 
@@ -43,6 +46,23 @@ def cmd_options(a):
         hits, total = pool.occupation_search(kws, idx)
         out["occupation_search"] = {"keywords": kws, "total": total, "matches": hits}
     print(json.dumps(out, ensure_ascii=False, indent=1))
+
+
+def cmd_selector(a):
+    pool = PersonaPool()
+    print(sel.build_text(pool) if a.text else sel.build_form(pool))
+
+
+def cmd_parse_selection(a):
+    filters, n = sel.parse_answer(a.text)
+    if filters.get("mode") != "expert":
+        errs = PersonaPool().check_filters(filters)
+        if errs:
+            print("오류: " + "\n".join(errs))
+            sys.exit(1)
+    if a.out:
+        Path(a.out).write_text(json.dumps(filters, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(json.dumps({"filters": filters, "n": n}, ensure_ascii=False))
 
 
 def cmd_validate(a):
@@ -136,6 +156,13 @@ def main(argv=None):
     s.add_argument("--filters")
     s.add_argument("--search", help="직업명 키워드(쉼표로 여러 개)")
     s.set_defaults(fn=cmd_options)
+    s = sub.add_parser("selector", help="응답자 조건 선택 화면 HTML(위젯용) 또는 --text 목록")
+    s.add_argument("--text", action="store_true")
+    s.set_defaults(fn=cmd_selector)
+    s = sub.add_parser("parse-selection", help="선택 결과 한 줄 -> filters.json")
+    s.add_argument("--text", required=True)
+    s.add_argument("--out")
+    s.set_defaults(fn=cmd_parse_selection)
     s = sub.add_parser("validate", help="설문 정의 검사")
     s.add_argument("--survey", required=True)
     s.set_defaults(fn=cmd_validate)

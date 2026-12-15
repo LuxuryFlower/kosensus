@@ -66,6 +66,35 @@ class PoolTest(unittest.TestCase):
         self.assertEqual(sum(p["quota"] == "B" for p in people), 70)
 
 
+class SelectorTest(unittest.TestCase):
+    def test_form_has_all_groups_with_default_all(self):
+        import selector
+        form = selector.build_form(POOL)
+        for name in ("응답자유형", "지역", "성별", "혼인상태", "연령대", "학력", "직업군", "가구형태", "표본수"):
+            self.assertIn(f'data-name="{name}"', form)
+        self.assertGreaterEqual(form.count('data-value="전체" aria-pressed="true"'), 7)
+        self.assertIn("전남광주", form)
+        self.assertNotIn("<script", form)
+
+    def test_parse(self):
+        import selector
+        f, n = selector.parse_answer("설문 응답자 details — 응답자유형: 전문가 · 지역: 서울, 전남광주 · 성별: 전체 · "
+                                     "연령대: 전체, 30대 · 직업군: IT/데이터/정보통신, 사무/행정/회계/기획 · 표본수: 500")
+        self.assertEqual(n, 500)
+        self.assertEqual(f["mode"], "expert")
+        self.assertEqual(f["province"], ["서울", "전남", "광주"])
+        self.assertNotIn("sex", f)
+        self.assertEqual(f["age_band"], ["30대"])
+        self.assertEqual(f["occupation_group"], ["IT/데이터/정보통신", "사무/행정/회계/기획"])
+        self.assertEqual(POOL.check_filters({k: v for k, v in f.items() if k != "mode"}), [])
+
+    def test_parse_all_defaults(self):
+        import selector
+        f, n = selector.parse_answer("지역: 전국 전체 · 성별: 전체 · 표본수: 300")
+        self.assertEqual(f, {"mode": "general"})
+        self.assertEqual(n, 300)
+
+
 class SimTest(unittest.TestCase):
     people = POOL.sample({}, 400, 3)[0]
 

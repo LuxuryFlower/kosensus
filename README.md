@@ -42,8 +42,8 @@ cp -r kosensus/kosensus ~/.claude/skills/kosensus
 
 Claude가 하는 일:
 
-1. 질문지를 읽어 문항·보기·분기(예: "①② → 문22")·복수응답 규칙을 정리합니다.
-2. 응답자 조건을 묻습니다. 전문가 모드면 질문지 대상에 맞는 직업명을 찾아 인원을 보여 줍니다.
+1. 먼저 응답자 조건 선택 화면을 띄웁니다. 응답자 유형(일반인/전문가), 지역, 성별, 혼인 상태, 연령대, 학력, 직업군, 가구 형태, 표본 수를 고릅니다. 항목마다 '전체'가 기본이고 세부 값을 여러 개 고를 수 있으며, 값마다 인원이 표시됩니다.
+2. 질문지를 읽어 문항·보기·분기(예: "①② → 문22")·복수응답 규칙을 정리합니다. 전문가 모드면 질문지 대상에 맞는 직업명을 찾아 인원을 보여 줍니다.
 3. 문항마다 응답 규칙을 씁니다. 기본 분포, 인구집단별 차이, 앞 문항 응답과의 연관, 여러 문항에 같이 작용하는 성향(예: 기후위기 우려)이 들어갑니다.
 4. 규칙을 페르소나 한 명 한 명에 계산으로 적용해 응답을 만듭니다. 같은 설문·조건·시드면 결과가 같습니다.
 5. 결과를 보고 해석과 문항 점검 의견을 붙여 보고서를 만듭니다.
@@ -66,6 +66,8 @@ Claude가 하는 일:
 
 ```bash
 cd kosensus/scripts
+python kosensus.py selector --text                     # 조건 선택지와 인원
+python kosensus.py parse-selection --text "지역: 서울, 경기 · 성별: 여자 · 연령대: 30대, 40대" --out filters.json
 python kosensus.py options --search 토목,방재            # 조건별 인원, 직업명 찾기
 python kosensus.py validate --survey ../../examples/ai_service_survey.json
 python kosensus.py run --survey ../../examples/ai_service_survey.json \

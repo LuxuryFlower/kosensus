@@ -17,40 +17,49 @@ description: 설문 질문지(PDF·HWP·DOCX·텍스트)를 받아 한국인 합
 
 ## 작업 순서
 
-### 1. 질문지 읽기 → survey.json 초안
+### 1. 먼저 응답자 조건 선택 화면을 띄운다
+
+스킬을 쓰면 **가장 먼저** 응답자 조건을 고르게 한다. 항목: 응답자 유형(일반인/전문가), 지역, 성별, 혼인 상태, 연령대, 학력, 직업군, 가구 형태, 표본 수. 항목마다 **'전체'가 기본으로 선택**돼 있고, 세부 값을 하나 이상(지역·연령대 등은 여러 개) 고를 수 있다. 값 옆에 100만 명 기준 인원이 붙는다.
+
+- 선택 화면 위젯을 띄울 수 있는 환경(Claude 앱의 시각화 위젯 `show_widget` 등)이면:
+  `python scripts/kosensus.py selector` 가 출력한 HTML 조각을 **그대로** 위젯 내용으로 넘긴다(고치지 않는다). 띄운 뒤에는 "고르고 '이 조건으로 진행'을 누르세요. 그동안 질문지를 읽어 둘게요." 한 줄만 쓰고 끝낸다.
+- 위젯이 없으면: `python scripts/kosensus.py selector --text` 결과를 그대로 보여 주고 답을 받는다. 선택지 도구(질문 카드)는 보기 수가 적어 이 용도에 맞지 않으니 쓰지 않는다.
+- 사용자가 첫 메시지에 이미 조건을 말했으면("30~40대 수도권 여성 300명") 화면을 띄우지 않고 그 조건으로 간다.
+
+선택 결과는 `설문 응답자 details — 지역: 서울, 경기 · 성별: 여자 · … · 표본수: 300` 같은 한 줄로 돌아온다(대화로 받은 답도 같은 형식이면 된다). 그대로 넘겨 조건 파일을 만든다:
+
+```
+python scripts/kosensus.py parse-selection --text "<받은 한 줄>" --out filters.json
+```
+
+- '전체'만 고른 항목은 조건 없음. '전체'와 세부 값을 같이 골랐으면 세부 값만 적용한다.
+- '전남광주'는 광주와 전남 둘 다로 바뀐다. 연령대 '20대'에는 19세가 포함된다.
+- 결과로 나온 인원(`python scripts/kosensus.py options --filters filters.json` 의 `pool_n`)이 표본 수보다 적으면 알리고, 조건을 넓히거나 표본을 줄이자고 한다.
+- 사용자가 '전체로 진행'(건너뛰기)을 누르면 전국 성인 300명으로 간다.
+
+### 2. 질문지 읽기 → survey.json, 전문가 모드면 직업 조건 추가
 
 - 첨부 파일을 읽는다(PDF·DOCX·HWP·이미지). 표 안의 척도, 보기 번호, "※ ①② → 문22" 같은 분기, "모두 골라", "2개까지"를 놓치지 않는다.
 - `references/survey_format.md` 형식으로 옮긴다. 아직 `rubric` 은 비워 둔다.
 - 사용자에게 짧게 확인: 문항 수, 섹션, 읽어낸 분기·복수응답 규칙, 애매한 곳(있으면). 길게 나열하지 않는다.
 
-### 2. 응답자 조건 정하기
-
-먼저 `python scripts/kosensus.py options` 로 인원을 확인하고, 사용자에게 묻는다(선택지 질문 도구가 있으면 그걸로, 한 번에):
-
-1. **응답자 유형**: 일반인(성인 전체 또는 조건) / 전문가(직업으로 근사)
-2. **조건**: 성별, 연령대, 시도·권역, 직업군, 학력 등 — 고르지 않으면 전국 성인
-3. **표본 수**: 기본 300 (100~2000. 집단 비교를 많이 볼수록 크게)
-4. **집단 비교 기준**: 기본 일반인 = 성별·연령대, 전문가 = 연령대·직업군
-
-전문가를 고르면:
-- 질문지의 대상(예: "방재시설 계획·설계·관리 실무자")에 맞는 직업 키워드를 Claude 가 제안한다.
+응답자 유형이 **전문가**면 filters.json 에 직업 조건을 더한다:
+- 질문지의 대상(예: "방재시설 계획·설계·관리 실무자")에 맞는 직업 키워드를 Claude 가 정한다.
   `python scripts/kosensus.py options --search 토목,방재,행정,도시` 로 실제 직업명과 인원을 본다.
-- `occupation_keywords`(포함), `occupation_exclude`(예: "전직", "단순 종사원")로 거르고 `expert_label` 에 집단 설명을 적는다.
-- 조건에 맞는 인원이 표본 수보다 적으면 알리고 키워드를 넓히거나 표본을 줄인다.
+- `occupation_keywords`(포함), `occupation_exclude`(예: "전직", "단순 종사원"), `expert_label`(집단 설명)을 넣는다. 직군별 비율을 맞추려면 `quotas` 를 쓴다.
 - 페르소나는 일반 성인 합성 인구라 실제 전문가 집단과 다르다는 점을 한 줄로 알린다.
 
-filters.json 예:
+filters.json 예(전문가):
 
 ```json
-{"mode": "general", "sex": ["여자"], "age_band": ["30대", "40대"], "region_group": ["수도권"]}
-{"mode": "expert", "expert_label": "방재·토목·공공행정 실무자(근사)",
+{"mode": "expert", "expert_label": "방재·토목·공공행정 실무자(근사)", "sex": ["여자"],
  "occupation_keywords": ["토목", "방재", "지방행정", "국가행정", "도시 계획"],
- "occupation_exclude": ["전직", "단순 종사원"], "age_min": 25, "age_max": 64}
+ "occupation_exclude": ["전직", "단순 종사원"], "age_min": 25, "age_max": 64,
+ "quotas": [{"label": "공공행정", "share": 0.5, "occupation_keywords": ["행정"]},
+            {"label": "토목·방재 기술자", "share": 0.5, "occupation_keywords": ["토목", "방재"]}]}
 ```
 
-쓸 수 있는 키: `mode`, `sex`, `age_band`, `age_min`, `age_max`, `province`, `region_group`, `occupation_group`, `education_level`, `marital_status`, `family_group`, `occupation_keywords`, `occupation_exclude`, `expert_label`. 값 표기는 `options` 결과 그대로.
-
-사용자가 자리에 없거나 "알아서"라고 하면: 질문지 대상에 맞춰 정하고(전문가 대상이면 전문가 모드), 보고서 요약 첫 줄에 고른 조건과 이유를 적는다.
+쓸 수 있는 키: `mode`, `sex`, `age_band`, `age_min`, `age_max`, `province`, `region_group`, `occupation_group`, `education_level`, `marital_status`, `family_group`, `occupation_keywords`, `occupation_exclude`, `expert_label`, `quotas`. 값 표기는 `options` 결과 그대로.
 
 ### 3. 응답 규칙 쓰기
 
@@ -64,7 +73,7 @@ filters.json 예:
 ### 4. 실행
 
 ```
-python scripts/kosensus.py run --survey survey.json --filters filters.json --n 300 --seed 1 --out run1
+python scripts/kosensus.py run --survey survey.json --filters filters.json --n <표본수> --seed 1 --out run1
 python scripts/kosensus.py stats --results run1/results.json
 ```
 
@@ -99,7 +108,7 @@ python scripts/kosensus.py report --results run1/results.json --notes notes.json
 
 - HTML 파일 하나를 사용자에게 준다(지면 조판, 그래프·표·원자료 CSV 내장. 인터넷이 없으면 시스템 글꼴로 열림).
 - 답장은 짧게: 응답자 조건과 인원, 눈에 띄는 결과 2~3개, 문항 점검에서 고칠 만한 것 1~3개, "가상 응답이라 예비조사용" 한 줄.
-- 조건을 바꿔 다시 보고 싶다고 하면 survey.json 은 그대로 두고 filters 만 바꿔 다시 실행한다(같은 시드면 비교가 쉽다).
+- 조건을 바꿔 다시 보고 싶다고 하면 선택 화면을 다시 띄우고, survey.json 은 그대로 둔 채 filters 만 바꿔 다시 실행한다(같은 시드면 비교가 쉽다).
 
 ## 지켜야 할 것
 

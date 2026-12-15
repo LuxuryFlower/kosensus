@@ -27,7 +27,7 @@ DIMENSIONS = {
     "marital_status": "혼인 상태",
     "family_group": "가구 형태",
 }
-AGE_BANDS = ["19~29세", "30대", "40대", "50대", "60대", "70대 이상"]
+AGE_BANDS = ["20대", "30대", "40대", "50대", "60대", "70대 이상"]  # 20대에 19세 포함
 LIST_FILTERS = ["sex", "age_band", "province", "region_group", "occupation_group",
                 "education_level", "marital_status", "family_group"]
 FILTER_KEYS = set(LIST_FILTERS) | {"age_min", "age_max", "occupation_keywords",
