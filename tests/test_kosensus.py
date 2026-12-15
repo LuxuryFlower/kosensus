@@ -1,5 +1,4 @@
 """kosensus 시험. 표준 라이브러리만: python -m unittest discover -s tests"""
-import json
 import subprocess
 import sys
 import tempfile
