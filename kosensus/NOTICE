@@ -1,0 +1,18 @@
+kosensus
+
+This product bundles a derived subset of:
+
+  Nemotron-Personas-Korea
+  Copyright (c) 2026 NVIDIA Corporation
+  Licensed under the Creative Commons Attribution 4.0 International License (CC BY 4.0)
+  https://huggingface.co/datasets/nvidia/Nemotron-Personas-Korea
+  https://creativecommons.org/licenses/by/4.0/
+
+Changes: only the demographic columns (sex, age, province, region_group,
+occupation_group, occupation, education_level, marital_status, family_group)
+were kept, rows were reordered, and categorical values were encoded as integer
+codes with a codebook (kosensus/data/personas_ko.csv.xz, kosensus/data/codebook.json).
+Persona narrative text is not included. Region group, occupation group and
+family group labels come from the ISHUTAR Labs structuring of the original data.
+
+데이터 출처: NVIDIA Nemotron-Personas-Korea (CC BY 4.0). 인구통계 열만 남겨 코드값으로 압축함.

@@ -1,0 +1,9 @@
+{"mode": "expert",
+ "expert_label": "토목·방재 기술자와 공공행정 실무자(직업명으로 근사)",
+ "occupation_keywords": ["토목", "방재", "지방행정 사무원", "국가행정 사무원"],
+ "occupation_exclude": ["전직", "단순"],
+ "age_min": 25, "age_max": 65,
+ "quotas": [
+  {"label": "토목·방재 기술자", "share": 0.5, "occupation_keywords": ["토목", "방재"]},
+  {"label": "행정 실무자", "share": 0.5, "occupation_keywords": ["행정"]}
+ ]}

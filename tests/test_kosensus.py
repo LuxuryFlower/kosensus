@@ -1,0 +1,153 @@
+"""kosensus 시험. 표준 라이브러리만: python -m unittest discover -s tests"""
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "kosensus" / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+
+from personas import PersonaPool  # noqa: E402
+from simulate import SKIP, simulate, validate  # noqa: E402
+import report  # noqa: E402
+
+POOL = PersonaPool()
+AGREE = {"min": 1, "max": 5, "labels": {"1": "전혀", "5": "매우"}}
+
+
+def survey(qs, latent=None):
+    return {"title": "t", "sections": [{"id": "S", "title": "s"}], "latent_factors": latent or [], "questions": qs}
+
+
+class PoolTest(unittest.TestCase):
+    def test_size_and_columns(self):
+        self.assertEqual(POOL.n, 1_000_000)
+        p = POOL.person(0)
+        for k in ("sex", "age", "age_band", "province", "occupation"):
+            self.assertIn(k, p)
+
+    def test_filters(self):
+        idx = POOL.select({"sex": ["여자"], "age_band": ["30대"], "province": ["서울"]})
+        self.assertTrue(0 < len(idx) < 50_000)
+        for i in idx[:200]:
+            p = POOL.person(i)
+            self.assertEqual((p["sex"], p["age_band"], p["province"]), ("여자", "30대", "서울"))
+
+    def test_bad_filter_value(self):
+        with self.assertRaises(ValueError):
+            POOL.select({"province": ["서울특별시"]})
+        with self.assertRaises(ValueError):
+            POOL.select({"mode": "expert"})
+
+    def test_keywords_and_age(self):
+        idx = POOL.select({"occupation_keywords": ["토목"], "occupation_exclude": ["전직"], "age_min": 30, "age_max": 39})
+        for i in idx:
+            p = POOL.person(i)
+            self.assertIn("토목", p["occupation"])
+            self.assertNotIn("전직", p["occupation"])
+            self.assertTrue(30 <= p["age"] <= 39)
+
+    def test_sample_deterministic(self):
+        a, _ = POOL.sample({"sex": ["남자"]}, 50, 7)
+        b, _ = POOL.sample({"sex": ["남자"]}, 50, 7)
+        c, _ = POOL.sample({"sex": ["남자"]}, 50, 8)
+        self.assertEqual([p["pid"] for p in a], [p["pid"] for p in b])
+        self.assertNotEqual([p["pid"] for p in a], [p["pid"] for p in c])
+
+    def test_quota(self):
+        f = {"mode": "expert", "occupation_keywords": ["토목", "행정"],
+             "quotas": [{"label": "A", "share": 0.3, "occupation_keywords": ["토목"]},
+                        {"label": "B", "share": 0.7, "occupation_keywords": ["행정"]}]}
+        people, _ = POOL.sample(f, 100, 1)
+        self.assertEqual(sum(p["quota"] == "A" for p in people), 30)
+        self.assertEqual(sum(p["quota"] == "B" for p in people), 70)
+
+
+class SimTest(unittest.TestCase):
+    people = POOL.sample({}, 400, 3)[0]
+
+    def test_validate_catches(self):
+        s = survey([{"id": "Q1", "section": "S", "type": "single", "text": "x",
+                     "options": [{"code": 1, "label": "a"}, {"code": 2, "label": "b"}],
+                     "rubric": {"base_logits": {"1": 0}}},
+                    {"id": "Q2", "section": "S", "type": "likert", "text": "y", "scale": AGREE,
+                     "ask_if": {"question": "Q9", "in": [1]}, "rubric": {"mean": 3,
+                                                                       "drivers": [{"attribute": "income", "weights": {}}]}}])
+        errs = "\n".join(validate(s))
+        self.assertIn("빠진 보기", errs)
+        self.assertIn("앞에 없는 문항", errs)
+        self.assertIn("income", errs)
+
+    def test_likert_mean_and_dk(self):
+        s = survey([{"id": "Q1", "section": "S", "type": "likert", "text": "x", "scale": AGREE,
+                     "dk": {"code": 9, "label": "모름"}, "rubric": {"mean": 3.9, "sd": 0.8, "dk_rate": 0.1}}])
+        rows = simulate(s, self.people, 1)
+        st = report.stat_question(s["questions"][0], rows)
+        self.assertAlmostEqual(st["mean"], 3.9, delta=0.15)
+        self.assertAlmostEqual(st["dk_rate"], 0.1, delta=0.04)
+
+    def test_skip_exclusive_max(self):
+        s = survey([
+            {"id": "Q1", "section": "S", "type": "single", "text": "x",
+             "options": [{"code": 1, "label": "예"}, {"code": 2, "label": "아니오"}],
+             "rubric": {"base_logits": {"1": 0, "2": 0}}},
+            {"id": "Q2", "section": "S", "type": "multi", "text": "y", "ask_if": {"question": "Q1", "in": [1]},
+             "max_select": 2, "exclusive": [4],
+             "options": [{"code": c, "label": str(c)} for c in (1, 2, 3, 4)],
+             "rubric": {"select_rates": {"1": 0.8, "2": 0.8, "3": 0.8, "4": 0.2}}}])
+        rows = simulate(s, self.people, 1)
+        for r in rows:
+            a1, a2 = r["answers"]["Q1"], r["answers"]["Q2"]
+            if a1 == 2:
+                self.assertEqual(a2, SKIP)
+            else:
+                self.assertTrue(1 <= len(a2) <= 2)
+                if 4 in a2:
+                    self.assertEqual(a2, [4])
+
+    def test_answer_driver_and_latent(self):
+        s = survey([
+            {"id": "Q1", "section": "S", "type": "likert", "text": "x", "scale": AGREE,
+             "rubric": {"mean": 3, "sd": 0.5, "latent": [{"factor": "F", "loading": 1.0}]}},
+            {"id": "Q2", "section": "S", "type": "likert", "text": "y", "scale": AGREE,
+             "rubric": {"mean": 3, "sd": 0.5, "latent": [{"factor": "F", "loading": 1.0}]}}],
+            latent=[{"id": "F", "label": "f"}])
+        rows = simulate(s, self.people, 1)
+        xs = [r["answers"]["Q1"] for r in rows]
+        ys = [r["answers"]["Q2"] for r in rows]
+        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+        cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+        vx = sum((x - mx) ** 2 for x in xs)
+        vy = sum((y - my) ** 2 for y in ys)
+        self.assertGreater(cov / (vx * vy) ** 0.5, 0.4)  # 공통 요인으로 상관이 생긴다
+
+    def test_deterministic(self):
+        s = survey([{"id": "Q1", "section": "S", "type": "likert", "text": "x", "scale": AGREE, "rubric": {"mean": 3}}])
+        self.assertEqual(simulate(s, self.people, 5), simulate(s, self.people, 5))
+
+
+class CliTest(unittest.TestCase):
+    def test_example_end_to_end(self):
+        ex = ROOT / "examples"
+        with tempfile.TemporaryDirectory() as d:
+            cli = [sys.executable, str(SCRIPTS / "kosensus.py")]
+            subprocess.run(cli + ["validate", "--survey", str(ex / "ai_service_survey.json")], check=True,
+                           capture_output=True)
+            subprocess.run(cli + ["run", "--survey", str(ex / "ai_service_survey.json"),
+                                  "--filters", str(ex / "filters_general.json"), "--n", "200", "--seed", "1",
+                                  "--out", d], check=True, capture_output=True)
+            out = Path(d) / "r.html"
+            subprocess.run(cli + ["report", "--results", str(Path(d) / "results.json"),
+                                  "--notes", str(ex / "ai_service_notes.json"), "--out", str(out)],
+                           check=True, capture_output=True)
+            html = out.read_text(encoding="utf-8")
+            self.assertIn("실제 응답이 아닌 가상 응답", html)
+            self.assertIn("Nemotron-Personas-Korea", html)
+            self.assertIn("data:text/csv;base64,", html)
+
+
+if __name__ == "__main__":
+    unittest.main()
