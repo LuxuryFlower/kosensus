@@ -1,8 +1,9 @@
-"""가상 응답 결과(results.json)로 HTML 보고서 한 장을 만든다.
+"""가상 응답 결과(results.json)로 지면(A4) 조판 HTML 보고서를 만든다.
 
-- 문항별 분포·평균·95% 신뢰구간, 집단별 비교, 예비조사 자동 점검
+- 구성: 표지 → 01 조사 개요 → 02 전반적인 조사결과 요약 → 03 세부 조사 결과 → 04 참고자료
+- 문항별 [Base] 표기·분포·평균·95% 신뢰구간, 집단 비교, 예비조사 자동 점검
 - Claude 가 쓴 해석(notes.json)이 있으면 함께 넣는다
-- 외부 파일·인터넷 없이 열리는 단일 HTML (응답 원자료 CSV 내장)
+- 파일 하나로 열린다(응답 원자료 CSV 내장). 브라우저의 'PDF로 저장'으로 A4 인쇄
 """
 from __future__ import annotations
 
@@ -17,15 +18,6 @@ from collections import OrderedDict
 from simulate import SKIP
 
 Z95 = 1.96
-LIKERT_COLORS = {  # 부정 빨강 ↔ 중립 회색 ↔ 긍정 파랑
-    2: ["#dc3c3d", "#2370cd"],
-    3: ["#dc3c3d", "#d9d9d9", "#2370cd"],
-    4: ["#dc3c3d", "#f0a0a0", "#84b9f3", "#2370cd"],
-    5: ["#dc3c3d", "#f0a0a0", "#d9d9d9", "#84b9f3", "#2370cd"],
-    6: ["#c22f30", "#e46a6a", "#f2b3b3", "#a9cdf6", "#519ced", "#1b64be"],
-    7: ["#c22f30", "#e46a6a", "#f2b3b3", "#d9d9d9", "#a9cdf6", "#519ced", "#1b64be"],
-}
-DK_COLOR = "#9a9a9a"
 ATTR_LABEL = {"sex": "성별", "age_band": "연령대", "province": "시도", "region_group": "권역",
               "occupation_group": "직업군", "education_level": "학력",
               "marital_status": "혼인 상태", "family_group": "가구 형태", "occupation": "직업",
@@ -168,222 +160,6 @@ def pretest_checks(survey: dict, stats: dict) -> list[dict]:
     return out
 
 
-# ================= HTML 조각 =================
-def stacked_bar(segments: list[tuple[str, float, str]], height: int = 22) -> str:
-    """segments: (설명, 비율, 색). 너비는 비율대로, 마우스를 올리면 설명."""
-    parts = []
-    for label, p, color in segments:
-        if p <= 0:
-            continue
-        txt = pct(p, 0) if p >= 0.07 else ""
-        dark = color in ("#dc3c3d", "#2370cd", "#c22f30", "#1b64be", "#519ced", "#e46a6a", DK_COLOR)
-        parts.append(
-            f'<span class="seg" style="width:{p * 100:.3f}%;background:{color};color:{"#fff" if dark else "#191919"}" '
-            f'title="{esc(label)}: {pct(p)}">{txt}</span>')
-    return f'<div class="stack" style="height:{height}px">{"".join(parts)}</div>'
-
-
-def hbar_rows(items: list[tuple[str, float, str]], scale_max: float | None = None) -> str:
-    """items: (라벨, 비율, 보조문구)."""
-    mx = scale_max or max([p for _, p, _ in items] + [0.01])
-    rows = []
-    for label, p, sub in items:
-        w = p / mx * 100 if mx else 0
-        rows.append(
-            f'<div class="hrow" title="{esc(label)}: {pct(p)} {esc(sub)}"><div class="hl">{esc(label)}</div>'
-            f'<div class="ht"><span class="hb" style="width:{w:.2f}%"></span></div>'
-            f'<div class="hv">{pct(p)}<small>{esc(sub)}</small></div></div>')
-    return '<div class="hbars">' + "".join(rows) + "</div>"
-
-
-def likert_legend(q: dict) -> str:
-    sc = q["scale"]
-    lo, hi = int(sc["min"]), int(sc["max"])
-    colors = LIKERT_COLORS.get(hi - lo + 1, LIKERT_COLORS[5])
-    labels = sc.get("labels", {})
-    items = [f'<span><i style="background:{colors[i]}"></i>{esc(labels.get(str(p), p))}</span>'
-             for i, p in enumerate(range(lo, hi + 1))]
-    if q.get("dk"):
-        items.append(f'<span><i style="background:{DK_COLOR}"></i>{esc(q["dk"]["label"])}</span>')
-    return '<div class="legend">' + "".join(items) + "</div>"
-
-
-def likert_segments(q: dict, st: dict, include_dk: bool = True):
-    sc = q["scale"]
-    lo, hi = int(sc["min"]), int(sc["max"])
-    colors = LIKERT_COLORS.get(hi - lo + 1, LIKERT_COLORS[5])
-    labels = sc.get("labels", {})
-    total = st["n"] + (st["dk_n"] if include_dk else 0)
-    if not total:
-        return []
-    segs = [(str(labels.get(str(p), p)), st["dist"][p] / total, colors[i])
-            for i, p in enumerate(range(lo, hi + 1))]
-    if include_dk and q.get("dk"):
-        segs.append((q["dk"]["label"], st["dk_n"] / total, DK_COLOR))
-    return segs
-
-
-def base_note(q: dict, st: dict) -> str:
-    bits = [f"응답 {st.get('answered', 0)}명"]
-    if q.get("ask_if"):
-        bits.append("분기 문항")
-    if st.get("nonresponse"):
-        bits.append(f"무응답 {st['nonresponse']}명")
-    if q["type"] == "multi":
-        ms = q.get("max_select")
-        bits.append(f"복수응답(최대 {ms}개)" if ms else "복수응답")
-    return " · ".join(bits)
-
-
-def render_likert_block(qs: list[dict], stats: dict) -> str:
-    """같은 척도의 연속 문항은 한 묶음 그래프로. 한 문항이면 문장 칸 없이."""
-    q0 = qs[0]
-    hi = int(q0["scale"]["max"])
-    rows = []
-    single = len(qs) == 1
-    for q in qs:
-        st = stats[q["id"]]
-        mean = f"{st['mean']:.2f}" if st["mean"] is not None else "-"
-        moe = f"±{st['moe']:.2f}" if st["moe"] else ""
-        label = "" if single else f'<div class="lq"><b>{esc(q.get("number", q["id"]))}</b> {esc(q["text"])}</div>'
-        rows.append(
-            f'<div class="lrow{" one" if single else ""}">{label}'
-            f'{stacked_bar(likert_segments(q, st))}'
-            f'<div class="lm"><b>{mean}</b><small>{moe}</small><br><small>상위 {pct(st["top2"]) if st["top2"] is not None else "-"}</small></div></div>')
-    note = f"평균은 '{esc(q0['dk']['label'])}'을 뺀 {int(q0['scale']['min'])}~{hi}점 기준" if q0.get("dk") else \
-        f"평균은 {int(q0['scale']['min'])}~{hi}점 기준"
-    return (likert_legend(q0) + '<div class="lgrid">' + "".join(rows) + "</div>"
-            + f'<p class="cap">{note}, 상위 = {"가장 높은 단계" if hi - int(q0["scale"]["min"]) + 1 <= 3 else "상위 두 단계"} 비율, ± = 95% 신뢰구간 · {base_note(q0, stats[q0["id"]])}</p>')
-
-
-def render_table_likert(q, st) -> str:
-    sc = q["scale"]
-    labels = sc.get("labels", {})
-    total = st["n"] + st["dk_n"]
-    head = "".join(f"<th>{esc(labels.get(str(p), p))}</th>" for p in st["points"])
-    cells = "".join(f"<td>{st['dist'][p]}<small>{pct(st['dist'][p] / total) if total else ''}</small></td>"
-                    for p in st["points"])
-    dk_h = f"<th>{esc(q['dk']['label'])}</th>" if q.get("dk") else ""
-    dk_c = f"<td>{st['dk_n']}<small>{pct(st['dk_n'] / total) if total else ''}</small></td>" if q.get("dk") else ""
-    return f'<table class="t"><tr>{head}{dk_h}<th>평균</th></tr><tr>{cells}{dk_c}' \
-           f'<td>{st["mean"]:.2f}</td></tr></table>' if st["mean"] is not None else ""
-
-
-def render_groups(q: dict, rows: list[dict], attrs: list[str]) -> str:
-    blocks = []
-    for attr in attrs:
-        gs = [g for g in group_stats(q, rows, attr) if g.get("answered", 0) > 0]
-        if len(gs) < 2:
-            continue
-        if q["type"] == "likert":
-            vals = [g["mean"] for g in gs if g.get("mean") is not None and g["n"] >= 10]
-            spread = (max(vals) - min(vals)) if len(vals) >= 2 else 0
-            trs = "".join(
-                f'<tr><td>{esc(g["group"])}</td><td>{g["n"]}</td>'
-                f'<td>{g["mean"]:.2f}</td><td>{pct(g["top2"]) if g["top2"] is not None else "-"}</td>'
-                f'<td><span class="mini" style="width:{(g["mean"] - int(q["scale"]["min"])) / (int(q["scale"]["max"]) - int(q["scale"]["min"])) * 100:.1f}%"></span></td></tr>'
-                for g in gs if g.get("mean") is not None)
-            flag = f' <em class="flag">집단 간 차이 {spread:.2f}점</em>' if spread >= 0.3 else ""
-            blocks.append(f'<h5>{ATTR_LABEL.get(attr, attr)}{flag}</h5><table class="t g"><tr><th>집단</th><th>n</th>'
-                          f'<th>평균</th><th>상위</th><th></th></tr>{trs}</table>')
-        elif q["type"] in ("single", "multi"):
-            labels = [(int(o["code"]), o["label"]) for o in q["options"]]
-            head = "".join(f"<th title='{esc(l)}'>{esc(l[:14])}</th>" for _, l in labels)
-            trs = ""
-            maxgap = 0.0
-            for c, _ in labels:
-                ps = [g["props"][c]["p"] for g in gs if g["n"] >= 10]
-                if len(ps) >= 2:
-                    maxgap = max(maxgap, max(ps) - min(ps))
-            for g in gs:
-                tds = "".join(f'<td>{pct(g["props"][c]["p"], 0)}</td>' for c, _ in labels)
-                trs += f'<tr><td>{esc(g["group"])}</td><td>{g["n"]}</td>{tds}</tr>'
-            flag = f' <em class="flag">최대 차이 {maxgap * 100:.0f}%p</em>' if maxgap >= 0.10 else ""
-            blocks.append(f'<h5>{ATTR_LABEL.get(attr, attr)}{flag}</h5><div class="scroll"><table class="t g"><tr><th>집단</th>'
-                          f'<th>n</th>{head}</tr>{trs}</table></div>')
-        elif q["type"] == "numeric":
-            trs = "".join(f'<tr><td>{esc(g["group"])}</td><td>{g["n"]}</td><td>{g["mean"]:,.1f}</td>'
-                          f'<td>{g["median"]:,.1f}</td></tr>' for g in gs if g.get("mean") is not None)
-            blocks.append(f'<h5>{ATTR_LABEL.get(attr, attr)}</h5><table class="t g"><tr><th>집단</th><th>n</th>'
-                          f'<th>평균</th><th>중앙값</th></tr>{trs}</table>')
-    if not blocks:
-        return ""
-    return '<details class="grp"><summary>집단별로 보기</summary>' + "".join(blocks) + "</details>"
-
-
-def render_question(q: dict, st: dict, rows: list[dict], attrs: list[str], note: str | None,
-                    in_group: bool = False) -> str:
-    t = q["type"]
-    if in_group:  # 묶음 그래프에 이미 나온 문항: 표·집단 비교만 접어서
-        inner = render_table_likert(q, st)
-        grp = render_groups(q, rows, attrs).replace('<details class="grp"><summary>집단별로 보기</summary>', "").replace("</details>", "")
-        return (f'<details class="grp item" id="{esc(q["id"])}"><summary>{esc(q.get("number", q["id"]))} 상세 표·집단별 보기</summary>'
-                f'{inner}{grp}</details>')
-    head = f'<div class="q" id="{esc(q["id"])}"><h4><b>{esc(q.get("number", q["id"]))}</b> {esc(q["text"])}</h4>'
-    body = ""
-    if t == "likert":
-        body = render_likert_block([q], {q["id"]: st}) + render_table_likert(q, st)
-    elif t in ("single", "multi"):
-        items = [(o["label"], st["props"][int(o["code"])]["p"],
-                  f' ({st["props"][int(o["code"])]["count"]}명)') for o in q["options"]]
-        if t == "multi" or q.get("sort", True):
-            items = sorted(items, key=lambda x: -x[1]) if t == "multi" else items
-        body = hbar_rows(items, 1.0 if t == "single" else None)
-        extra = f' · 1인 평균 {st["avg_selected"]:.1f}개 선택' if t == "multi" and st.get("avg_selected") else ""
-        body += f'<p class="cap">{base_note(q, st)}{extra}' + (" · 응답자 대비 비율(합계 100% 넘음)" if t == "multi" else "") + "</p>"
-    elif t == "numeric":
-        if st["n"]:
-            unit = esc(q.get("unit", ""))
-            whole = all(float(v).is_integer() for v in st["values"])
-
-            def f(x, mean=False):
-                if whole and not mean and float(x).is_integer():
-                    return f"{x:,.0f}"
-                return f"{x:,.1f}"
-            body = (f'<div class="kpis"><div><small>평균</small><b>{f(st["mean"], True)}{unit}</b><small>±{f(st["moe"], True)}</small></div>'
-                    f'<div><small>중앙값</small><b>{f(st["median"])}{unit}</b></div>'
-                    f'<div><small>사분위(25~75%)</small><b>{f(st["p25"])}~{f(st["p75"])}{unit}</b></div>'
-                    f'<div><small>최소~최대</small><b>{f(st["min"])}~{f(st["max"])}{unit}</b></div></div>'
-                    f'<p class="cap">{base_note(q, st)}</p>')
-    elif t == "open":
-        tot = st["n"] or 1
-        items = [(v["label"], v["count"] / tot, f' ({v["count"]}명)') for v in st["themes"].values()]
-        items.sort(key=lambda x: -x[1])
-        quotes = "".join(
-            f'<li>“{esc(e["text"])}”<small>{esc(e["who"])}</small></li>'
-            for v in sorted(st["themes"].values(), key=lambda v: -v["count"]) for e in v["examples"][:2])
-        body = (hbar_rows(items) + f'<p class="cap">주관식 응답 {st["n"]}명을 주제별로 묶음. 문장은 가상 응답 예시</p>'
-                + (f'<ul class="quotes">{quotes}</ul>' if quotes else ""))
-    if note:
-        body += f'<div class="note">{esc(note)}</div>'
-    if t != "open":
-        body += render_groups(q, rows, attrs)
-    return head + body + "</div>"
-
-
-def composition(rows: list[dict]) -> str:
-    n = len(rows)
-    blocks = []
-    dims = [("sex", None), ("age_band", None), ("region_group", None),
-            ("occupation_group", 8), ("education_level", None)]
-    if any(r["person"].get("quota") for r in rows):
-        dims.insert(0, ("quota", None))
-    for attr, top in dims:
-        counts: dict = {}
-        for r in rows:
-            v = r["person"].get(attr)
-            counts[v] = counts.get(v, 0) + 1
-        items = sorted(counts.items(), key=lambda t: -t[1])
-        if attr == "age_band":
-            from personas import AGE_BANDS
-            items = sorted(items, key=lambda t: AGE_BANDS.index(t[0]))
-        if top and len(items) > top:
-            rest = sum(k for _, k in items[top:])
-            items = items[:top] + [("그 외", rest)]
-        blocks.append(f'<div class="comp"><h5>{ATTR_LABEL[attr]}</h5>'
-                      + hbar_rows([(str(v), k / n, f" ({k})") for v, k in items], 1.0) + "</div>")
-    return '<div class="compgrid">' + "".join(blocks) + "</div>"
-
 
 def auto_summary(survey: dict, stats: dict) -> list[str]:
     lik = [(q, stats[q["id"]]) for q in survey["questions"]
@@ -402,6 +178,7 @@ def auto_summary(survey: dict, stats: dict) -> list[str]:
             out.append("판단 유보가 많은 문항: " + ", ".join(
                 f'{q.get("number", q["id"])}({pct(s["dk_rate"], 0)})' for q, s in dk))
     return out
+
 
 
 def raw_csv(survey: dict, rows: list[dict]) -> str:
@@ -429,70 +206,310 @@ def raw_csv(survey: dict, rows: list[dict]) -> str:
     return base64.b64encode(("﻿" + buf.getvalue()).encode("utf-8")).decode("ascii")
 
 
-CSS = """
-:root{--bg:#f6f7f9;--card:#fff;--ink:#191919;--ink2:#5c5c5c;--line:#e4e6ea;--bar:#2370cd;--track:#eef1f5;
---warnbg:#fff6e5;--warnline:#f2a600;--accent:#16306E}
-@media (prefers-color-scheme:dark){:root{--bg:#121315;--card:#1c1d20;--ink:#efefef;--ink2:#a2a2a2;--line:#2e3035;
---bar:#519ced;--track:#2a2c31;--warnbg:#2d2614;--warnline:#d28e05;--accent:#8fb4ff}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);
-font:15px/1.6 Pretendard,"Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif}
-.wrap{max-width:1040px;margin:0 auto;padding:32px 20px 80px}
-header h1{font-size:26px;margin:0 0 4px;line-height:1.3}header .sub{color:var(--ink2);margin:0 0 18px}
-.meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin:0 0 18px}
-.meta div{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.meta small{display:block;color:var(--ink2);font-size:12px}.meta .wide{grid-column:span 2}
-.meta .wide b{font-size:13.5px;font-weight:500}.meta b{font-size:15px}
-.warn{background:var(--warnbg);border-left:4px solid var(--warnline);border-radius:8px;padding:12px 16px;margin:0 0 22px}
-.warn b{display:block;margin-bottom:2px}
-nav.toc{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px 16px;margin:0 0 22px;font-size:14px}
-nav.toc a{color:var(--accent);text-decoration:none;margin-right:14px;white-space:nowrap}
-section{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:20px 22px;margin:0 0 18px}
-section>h2{font-size:19px;margin:0 0 14px;color:var(--accent)}h3{font-size:16px;margin:22px 0 10px}
-h4{font-size:15px;font-weight:500;margin:0 0 10px}h4 b{color:var(--accent);margin-right:4px}
-h5{font-size:13px;margin:12px 0 6px;color:var(--ink2)}
-.q{padding:16px 0;border-top:1px solid var(--line)}.q:first-of-type{border-top:0}
-.stack{display:flex;width:100%;border-radius:4px;overflow:hidden;background:var(--track)}
-.seg{display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;border-right:2px solid var(--card);white-space:nowrap}
-.seg:last-child{border-right:0}
-.legend{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:12px;color:var(--ink2);margin:0 0 8px}
-.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
-.lgrid{display:flex;flex-direction:column;gap:10px}
-.lrow{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1.6fr) 84px;gap:12px;align-items:center}
-.lrow.one{grid-template-columns:minmax(0,1fr) 84px}details.item{margin:6px 0 0 14px}
-.lq{font-size:13.5px}.lq b{color:var(--accent);margin-right:3px}.lm{text-align:right;font-size:14px;line-height:1.25}
-.lm small{color:var(--ink2);font-size:11px;margin-left:2px}
-.hbars{display:flex;flex-direction:column;gap:5px}
-.hrow{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.3fr) 118px;gap:10px;align-items:center;font-size:13.5px}
-.ht{background:var(--track);border-radius:4px;height:14px;overflow:hidden}
-.hb{display:block;height:100%;background:var(--bar);border-radius:0 4px 4px 0}
-.hv{font-variant-numeric:tabular-nums}.hv small{color:var(--ink2);margin-left:2px}
-.cap{color:var(--ink2);font-size:12px;margin:8px 0 0}
-.note{margin:10px 0 0;padding:10px 12px;background:var(--track);border-radius:8px;font-size:14px}
-table.t{border-collapse:collapse;font-size:12.5px;margin:10px 0 0;font-variant-numeric:tabular-nums}
-.t th,.t td{border:1px solid var(--line);padding:4px 8px;text-align:center}.t th{background:var(--track);font-weight:600}
-.t td small{display:block;color:var(--ink2);font-size:11px}.t.g td:first-child{text-align:left;white-space:nowrap}
-.mini{display:inline-block;height:8px;background:var(--bar);border-radius:2px;min-width:2px;vertical-align:middle}
-.t.g td:last-child{width:110px;text-align:left}.scroll{overflow-x:auto}
-details.grp{margin:10px 0 0}details.item{margin:4px 0 0}details.grp summary{cursor:pointer;color:var(--accent);font-size:13px}
-.flag{font-style:normal;background:var(--warnbg);border:1px solid var(--warnline);border-radius:10px;padding:0 7px;font-size:11px;color:var(--ink)}
-.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.kpis div{border:1px solid var(--line);border-radius:8px;padding:8px 10px}
-.kpis small{display:block;color:var(--ink2);font-size:12px}.kpis b{font-size:17px}
-ul.quotes{margin:10px 0 0;padding-left:18px;font-size:13.5px}ul.quotes small{display:block;color:var(--ink2);font-size:11.5px}
-ul.sum li{margin:4px 0}.checks td{text-align:left}.checks td:nth-child(-n+2){white-space:nowrap}
-.compgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:6px 28px}
-.comp .hrow{grid-template-columns:110px 1fr 96px}
-footer{color:var(--ink2);font-size:12.5px;line-height:1.7}a.dl{color:var(--accent)}
-@media (max-width:720px){.meta .wide{grid-column:auto}.lrow{grid-template-columns:1fr 72px}.lrow .stack{grid-column:1/3;grid-row:2}
-.lrow.one .stack{grid-column:1;grid-row:1}.checks td{font-size:12px}
-.hrow{grid-template-columns:1fr 96px}.hrow .ht{grid-column:1/3;grid-row:2}.kpis{grid-template-columns:1fr 1fr}}
-@media print{body{background:#fff}section{break-inside:avoid-page;border:0;padding:8px 0}details.grp{display:none}}
-"""
-
 
 def default_breakdown(filt: dict) -> list[str]:
     if filt.get("mode") != "expert":
         return ["sex", "age_band"]
     return ["quota", "age_band"] if filt.get("quotas") else ["age_band", "occupation_group"]
+
+
+
+
+# ================= 지면(A4) 조판 보고서 =================
+# 기존 ISHUTAR 결과보고서(RunReportPage + DocumentViewer)의 구성과 조판을 그대로 옮겼다.
+# 표지 → 01 조사 개요 → 02 전반적인 조사결과 요약 → 03 세부 조사 결과 → 04 참고자료.
+# 본문은 블록 단위로 만들고, 브라우저에서 블록 높이를 실측해 A4 지면에 채운다.
+
+DATA_SOURCE = "NVIDIA Nemotron-Personas-Korea (CC BY 4.0)"
+DISCLAIMER = "실제 조사 사전 검증 도구 — 실제 조사를 대체하지 않음."
+TYPE_LABEL = {"likert": "평가형 응답", "single": "단일 응답", "multi": "중복 응답",
+              "numeric": "수치 응답", "open": "주관식 응답"}
+PROFILE_AXES = ["sex", "age_band", "region_group", "education_level", "occupation_group",
+                "family_group", "marital_status"]
+MAIN_PROFILE_AXES = 3
+
+
+def _num(x: float, whole: bool) -> str:
+    return f"{x:,.0f}" if whole and float(x).is_integer() else f"{x:,.1f}"
+
+
+def _qno(q: dict) -> str:
+    return q.get("number") or q["id"]
+
+
+def base_note(target: str, n, type_label: str = "", unit: str = "") -> str:
+    """[Base: 대상, N=, 문항 유형, 단위] — 모든 수치의 분모를 밝힌다."""
+    bits = [f"Base: {esc(target)}", f"N={n if n is not None else '-'}"]
+    if type_label:
+        bits.append(esc(type_label))
+    if unit:
+        bits.append(f"단위 {esc(unit)}")
+    return f'<p class="pr-base">[{", ".join(bits)}]</p>'
+
+
+def bar_chart(items: list[tuple[str, int, float]], peak: float | None = None) -> str:
+    """items: (라벨, 인원, 비율). 라이브러리 없이 CSS 막대(인쇄 안정)."""
+    peak = peak or max([p for _, _, p in items] + [0.0001])
+    rows = []
+    for label, n, p in items:
+        w = max(p / peak * 100, 0.6) if p > 0 else 0
+        rows.append(f'<div class="pr-chart-row" title="{esc(label)}: {pct(p)} ({n}명)">'
+                    f'<span class="pr-chart-label">{esc(label)}</span>'
+                    f'<span class="pr-chart-track"><span class="pr-chart-fill" style="width:{w:.2f}%"></span></span>'
+                    f'<span class="pr-chart-value">{pct(p)}<small>{n:,}</small></span></div>')
+    return '<div class="pr-chart">' + "".join(rows) + "</div>"
+
+
+def section_head(number: str, title: str, lead: str) -> str:
+    return (f'<p class="doc-label">{number} / {esc(title)}</p><h2>{esc(title)}</h2>'
+            f'<p class="doc-summary-lead">{esc(lead)}</p>')
+
+
+def dl(items: list[tuple[str, str]]) -> str:
+    return '<dl class="pr-report-meta">' + "".join(
+        f"<div><dt>{esc(k)}</dt><dd>{v}</dd></div>" for k, v in items) + "</dl>"
+
+
+def headline_stat(q: dict, st: dict) -> tuple[str, str] | None:
+    """요약의 KPI: 한 문항을 한 숫자로."""
+    if not st.get("answered"):
+        return None
+    t = q["type"]
+    if t == "likert" and st.get("mean") is not None:
+        return f"{st['mean']:.2f}점", f"평균 · 상위 {pct(st['top2'], 0)}"
+    if t in ("single", "multi"):
+        lab = {int(o["code"]): o["label"] for o in q["options"]}
+        c, v = max(st["props"].items(), key=lambda kv: kv[1]["p"])
+        return pct(v["p"]), f"1위 · {lab[c]}"
+    if t == "numeric" and st.get("median") is not None:
+        whole = all(float(x).is_integer() for x in st["values"])
+        return f"{_num(st['median'], whole)}{q.get('unit', '')}", "중앙값"
+    if t == "open":
+        top = max(st["themes"].values(), key=lambda v: v["count"])
+        return pct(top["count"] / st["n"]) if st["n"] else "-", f"1위 · {top['label']}"
+    return None
+
+
+def question_chart(q: dict, st: dict) -> str:
+    t = q["type"]
+    if t == "likert":
+        sc = q["scale"]
+        labels = sc.get("labels", {})
+        total = st["n"] + st["dk_n"]
+        items = [(f"{p}. {labels.get(str(p), p)}", st["dist"][p], st["dist"][p] / total if total else 0)
+                 for p in st["points"]]
+        if q.get("dk"):
+            items.append((f"{q['dk']['code']}. {q['dk']['label']}", st["dk_n"], st["dk_n"] / total if total else 0))
+        line = ""
+        if st["mean"] is not None:
+            k = "가장 높은 단계" if st.get("top_k") == 1 else "상위 두 단계"
+            line = (f'<p class="pr-stat-line">평균 {st["mean"]:.2f}점 (±{st["moe"]:.2f}) · {k} {pct(st["top2"])}'
+                    + (f' · {esc(q["dk"]["label"])} {pct(st["dk_rate"])}' if q.get("dk") else "") + "</p>")
+        return bar_chart(items, 1.0) + line
+    if t in ("single", "multi"):
+        items = [(o["label"], st["props"][int(o["code"])]["count"], st["props"][int(o["code"])]["p"])
+                 for o in q["options"]]
+        items.sort(key=lambda x: -x[2])  # 업계 관례: 비율 내림차순
+        extra = f'<p class="pr-stat-line">1인 평균 {st["avg_selected"]:.1f}개 선택</p>' if t == "multi" and st.get("avg_selected") else ""
+        return bar_chart(items, 1.0 if t == "single" else None) + extra
+    if t == "numeric" and st["n"]:
+        whole = all(float(x).is_integer() for x in st["values"])
+        u = esc(q.get("unit", ""))
+        return (f'<div class="pr-kpi-grid">'
+                f'<div class="pr-kpi"><span class="pr-kpi-q">평균</span><strong>{_num(st["mean"], False)}{u}</strong><span class="pr-kpi-caption">±{_num(st["moe"], False)}</span></div>'
+                f'<div class="pr-kpi"><span class="pr-kpi-q">중앙값</span><strong>{_num(st["median"], whole)}{u}</strong><span class="pr-kpi-caption">사분위 {_num(st["p25"], whole)}~{_num(st["p75"], whole)}</span></div>'
+                f'<div class="pr-kpi"><span class="pr-kpi-q">범위</span><strong>{_num(st["min"], whole)}~{_num(st["max"], whole)}</strong><span class="pr-kpi-caption">최소~최대</span></div></div>')
+    if t == "open":
+        tot = st["n"] or 1
+        items = sorted(((v["label"], v["count"], v["count"] / tot) for v in st["themes"].values()), key=lambda x: -x[2])
+        quotes = "".join(f'<li>“{esc(e["text"])}”<small>— {esc(e["who"])}</small></li>'
+                         for v in sorted(st["themes"].values(), key=lambda v: -v["count"]) for e in v["examples"][:1])
+        return bar_chart(items) + (f'<div class="pr-report-perspective"><ul>{quotes}</ul></div>' if quotes else "")
+    return ""
+
+
+def crosstab_rows(q: dict, gs: list[dict]) -> list[tuple[str, int, str, bool]]:
+    """(세그먼트, N, 결과, 낮은 N 여부)"""
+    out = []
+    lab = {int(o["code"]): o["label"] for o in q.get("options", [])}
+    for g in gs:
+        n = g.get("answered", 0)
+        if q["type"] == "likert":
+            res = f'평균 {g["mean"]:.2f} ±{g["moe"]:.2f} · 상위 {pct(g["top2"], 0)}' if g.get("mean") is not None else "-"
+        elif q["type"] in ("single", "multi"):
+            top = sorted(g["props"].items(), key=lambda kv: -kv[1]["p"])[:3]
+            res = ", ".join(f"{lab[c]} {pct(v['p'], 0)}" for c, v in top) if n else "-"
+        elif q["type"] == "numeric":
+            res = f'중앙값 {g["median"]:,.0f} · 평균 {g["mean"]:,.1f}' if g.get("mean") is not None else "-"
+        else:
+            continue
+        out.append((str(g["group"]), n, res, n < 30))
+    return out
+
+
+def group_gap(q: dict, gs: list[dict]) -> float:
+    """집단 간 차이 크기. 척도는 평균 점수 차, 선택형은 보기별 최대 %p 차."""
+    gs = [g for g in gs if g.get("answered", 0) >= 10]
+    if len(gs) < 2:
+        return 0.0
+    if q["type"] == "likert":
+        ms = [g["mean"] for g in gs if g.get("mean") is not None]
+        return (max(ms) - min(ms)) if len(ms) >= 2 else 0.0
+    if q["type"] in ("single", "multi"):
+        gap = 0.0
+        for c in gs[0]["props"]:
+            ps = [g["props"][c]["p"] for g in gs]
+            gap = max(gap, max(ps) - min(ps))
+        return gap
+    return 0.0
+
+
+def is_notable_gap(q: dict, gap: float) -> bool:
+    return gap >= (0.3 if q["type"] == "likert" else 0.10 if q["type"] in ("single", "multi") else 1e18)
+
+
+def crosstab_table(caption: str, rows: list[tuple[str, int, str, bool]]) -> str:
+    body = "".join(f'<tr class="{"is-low-n" if low else ""}"><td>{esc(s)}</td><td>{n}</td><td>{esc(r)}</td></tr>'
+                   for s, n, r, low in rows)
+    return (f'<table class="pr-report-table"><caption>{esc(caption)}</caption>'
+            f"<thead><tr><th>세그먼트</th><th>N</th><th>결과</th></tr></thead><tbody>{body}</tbody></table>")
+
+
+CIRCLED = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮"
+
+
+def ask_text(q: dict, qmap: dict) -> str:
+    """분기 조건을 '문21 ①② 응답자' 처럼."""
+    cond = q.get("ask_if") or {}
+    conds = cond["all"] if "all" in cond else [cond]
+    parts = []
+    for c in conds:
+        src = qmap.get(c.get("question"), {})
+        codes = "".join(CIRCLED[int(v) - 1] if 0 < int(v) <= len(CIRCLED) else str(v) for v in c.get("in", []))
+        parts.append(f"{_qno(src) if src else c.get('question')} {codes}")
+    return " 그리고 ".join(parts) + " 응답자"
+
+
+def _summary_items(items) -> str:
+    out = []
+    for it in items:
+        if isinstance(it, dict):
+            out.append(f"<li><strong>{esc(it.get('headline', ''))}</strong>"
+                       + (f"<p>{esc(it['detail'])}</p>" if it.get("detail") else "") + "</li>")
+        else:
+            out.append(f"<li><strong>{esc(it)}</strong></li>")
+    return '<ol class="pr-report-summary">' + "".join(out) + "</ol>"
+
+
+CSS = """
+:root{--paper:820px;--paper-h:1160px;--line:#deded9;--gold:#a77b2f;--lapis:#16306E;--cobalt:#1E45A0;--tile:#2B5BC7;--ink:#191b19}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+body{margin:0;background:#26282a;color:var(--ink);font:15px/1.6 Pretendard,"Pretendard Variable","Apple SD Gothic Neo","Malgun Gothic","Noto Sans KR",sans-serif;-webkit-font-smoothing:antialiased}
+.report-toolbar{position:sticky;top:0;z-index:4;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) minmax(0,1fr);gap:18px;align-items:center;padding:13px clamp(18px,4vw,40px);background:rgba(20,22,24,.96);border-bottom:1px solid rgba(255,255,255,.12);color:rgba(255,255,255,.72)}
+.rt-left{display:flex;align-items:center;gap:12px}.rt-brand{color:#fff;font-size:.78rem;font-weight:700;letter-spacing:.1em}
+.rt-doc{padding:3px 9px;border:1px solid rgba(255,255,255,.22);color:#d6b46f;font-family:ui-monospace,Consolas,monospace;font-size:.66rem}
+.rt-title{margin:0;overflow:hidden;color:rgba(255,255,255,.58);font-size:.76rem;text-align:center;text-overflow:ellipsis;white-space:nowrap}
+.rt-right{display:flex;align-items:center;justify-content:end;gap:14px}.rt-pages{font-family:ui-monospace,Consolas,monospace;font-size:.72rem}.rt-pages strong{color:#fff;font-weight:600}
+.rt-right button,.rt-right a{padding:7px 14px;border:1px solid rgba(255,255,255,.26);background:none;color:rgba(255,255,255,.82);font:inherit;font-size:.72rem;cursor:pointer;text-decoration:none}
+.rt-right button:hover,.rt-right a:hover{border-color:#d6b46f;color:#e2c17c}
+.report-viewer{position:relative;display:grid;grid-template-columns:minmax(0,1fr);justify-items:center;gap:clamp(18px,3vw,34px);padding:clamp(24px,4vw,48px) clamp(14px,3vw,40px)}
+.doc-page{position:relative;display:flex;flex-direction:column;width:min(100%,var(--paper));min-width:0;min-height:var(--paper-h);padding:clamp(38px,6vw,74px) clamp(26px,5.5vw,68px) 62px;background:#fff;box-shadow:0 18px 44px rgba(0,0,0,.34);scroll-margin-top:70px}
+.doc-page-foot{position:absolute;left:clamp(26px,5.5vw,68px);right:clamp(26px,5.5vw,68px);bottom:26px;display:flex;justify-content:space-between;padding-top:12px;border-top:1px solid var(--line);color:#a9aba4;font-size:.62rem;letter-spacing:.04em}
+.doc-page.is-cover{padding:0;background:linear-gradient(158deg,#16306e 0%,#101c3d 52%,#0a1226 100%);color:#f3f0e8}
+.doc-page.is-cover .doc-page-foot{border-top-color:rgba(255,255,255,.18);color:rgba(255,255,255,.42)}
+.doc-cover{display:flex;flex:1;flex-direction:column;padding:clamp(40px,6vw,74px) clamp(30px,5.5vw,68px) 74px}
+.doc-cover-top{display:flex;align-items:center;gap:10px;color:rgba(255,255,255,.78);font-size:.82rem;font-weight:600;letter-spacing:.14em}
+.doc-cover-top i{display:inline-block;width:12px;height:12px;background:#D9A441;transform:rotate(45deg)}
+.doc-cover-serial{margin:auto 0 0;color:#d6b46f;font-family:ui-monospace,Consolas,monospace;font-size:.68rem;letter-spacing:.14em}
+.doc-cover h1{margin:22px 0 0;font-size:clamp(1.9rem,4.6vw,2.8rem);font-weight:700;line-height:1.3;letter-spacing:-.03em;word-break:keep-all}
+.doc-cover-lead{max-width:560px;margin:26px 0 0;color:rgba(243,240,232,.72);font-size:.88rem;line-height:1.85;word-break:keep-all}
+.doc-cover-sim{display:inline-block;margin:22px 0 0;padding:6px 12px;border:1px solid rgba(217,164,65,.6);color:#e8c98a;font-size:.78rem;font-weight:600}
+.doc-cover-rule{width:74px;height:2px;margin:40px 0 30px;background:#D9A441}
+.doc-cover-meta{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:0}
+.doc-cover-meta dt{color:rgba(255,255,255,.42);font-size:.61rem;letter-spacing:.1em}.doc-cover-meta dd{margin:7px 0 0;color:rgba(243,240,232,.9);font-size:.8rem;word-break:keep-all}
+.doc-runhead{display:flex;gap:12px;margin:0 0 26px;padding-bottom:11px;border-bottom:1px solid var(--line);color:#a9aba4;font-size:.63rem;letter-spacing:.06em}.doc-runhead span{color:var(--gold)}
+.doc-body{flex:1}.doc-block+.doc-block{margin-top:12px}.doc-block.gap{margin-top:28px}
+.doc-measure{position:absolute;left:0;top:0;visibility:hidden;pointer-events:none;z-index:-1;min-height:0}
+.doc-label{margin:0 0 14px;color:#a3a59e;font-size:.65rem;font-weight:600;letter-spacing:.12em}
+.doc-page h2{margin:0 0 22px;font-size:clamp(1.25rem,2.4vw,1.7rem);font-weight:650;line-height:1.5;letter-spacing:-.03em;word-break:keep-all}
+.doc-page h3{margin:0 0 6px;font-size:1rem;font-weight:650;line-height:1.5;letter-spacing:-.02em;word-break:keep-all}
+.doc-page h3 b{color:var(--lapis);margin-right:4px}.doc-page h4{margin:0 0 8px;font-size:.95rem;font-weight:600}
+.doc-summary-lead{margin:0;padding-bottom:26px;border-bottom:1px solid var(--line);color:#3f423d;font-size:1rem;line-height:1.8;word-break:keep-all}
+.doc-sec{margin:0;padding:8px 12px;background:#f4f6fb;border-left:4px solid var(--lapis);color:var(--lapis);font-size:.9rem;font-weight:650}
+.pr-base{margin:0 0 11px;color:#6f716c;font-size:.78rem;letter-spacing:.01em;font-variant-numeric:tabular-nums}
+.pr-chart{display:grid;gap:5px}.pr-chart-row{display:grid;grid-template-columns:minmax(108px,230px) 1fr minmax(78px,auto);align-items:center;gap:12px}
+.pr-chart-label{overflow:hidden;color:#2b2e29;font-size:.8rem;text-overflow:ellipsis;white-space:nowrap}
+.pr-chart-track{height:15px;background:#edebe8}.pr-chart-fill{display:block;height:100%;background:linear-gradient(90deg,#16306E,#2B5BC7)}
+.pr-chart-value{color:#16306E;font-size:.86rem;font-weight:700;font-variant-numeric:tabular-nums;text-align:right}.pr-chart-value small{margin-left:6px;color:#8d8f89;font-size:.72rem;font-weight:500}
+.pr-chart-card{margin:0}.pr-chart-card figcaption{margin-bottom:11px;padding-bottom:7px;border-bottom:1px solid var(--line);font-size:.95rem;font-weight:700}
+.pr-kpi-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.pr-kpi{padding:11px 12px 10px;border:1px solid var(--line);background:#fafaf8}.pr-kpi-q{color:#a77b2f;font-size:.72rem;letter-spacing:.08em}
+.pr-kpi strong{display:block;margin-top:4px;color:#16306E;font-size:1.3rem;font-weight:700;line-height:1.1;letter-spacing:-.028em;font-variant-numeric:tabular-nums}
+.pr-kpi-caption{display:-webkit-box;margin-top:3px;overflow:hidden;color:#6f716c;font-size:.72rem;line-height:1.45;word-break:keep-all;-webkit-line-clamp:2;-webkit-box-orient:vertical}.pr-kpi p{display:-webkit-box;margin:7px 0 0;overflow:hidden;color:#4c4f47;font-size:.74rem;line-height:1.5;word-break:keep-all;-webkit-line-clamp:3;-webkit-box-orient:vertical}
+.pr-stat-line{margin:11px 0 0;color:#16306E;font-size:.9rem;font-weight:700}
+.pr-report-meta{display:grid;gap:10px;margin:0;font-size:.9rem}.pr-report-meta div{display:grid;grid-template-columns:150px 1fr;gap:14px}.pr-report-meta dt{color:#7b7d78}.pr-report-meta dd{margin:0;min-width:0;word-break:keep-all;overflow-wrap:anywhere}
+.pr-report-table{width:100%;border-collapse:collapse;font-size:.76rem;font-variant-numeric:tabular-nums}.pr-report-table caption{margin-bottom:6px;text-align:left;font-weight:600}
+.pr-report-table th,.pr-report-table td{padding:4px 8px;border:1px solid var(--line);text-align:left;vertical-align:top;word-break:keep-all}.pr-report-table thead th{color:#696b66;background:#f7f5ef}
+.pr-report-table .is-low-n{color:#aaa;background:#f1f1ef}.pr-report-table td:nth-child(2){white-space:nowrap}
+.pr-report-summary{list-style:none;padding:0;margin:0;display:grid;gap:16px;counter-reset:finding}.pr-report-summary>li{position:relative;padding-left:30px;font-size:.95rem;line-height:1.7;word-break:keep-all}
+.pr-report-summary>li::before{position:absolute;left:0;top:2px;width:20px;height:20px;border-radius:50%;background:#16306E;color:#fff;content:counter(finding);counter-increment:finding;font-size:.66rem;line-height:20px;text-align:center}
+.pr-report-summary p{margin:6px 0 0;color:#43463f;font-size:.92rem;line-height:1.78}
+.pr-insight{padding:16px 18px;border-left:4px solid #16306E;background:#f6f8fc}.pr-insight header{display:flex;align-items:baseline;justify-content:space-between;gap:14px}.pr-insight header strong{font-size:1rem;word-break:keep-all}
+.pr-confidence{flex-shrink:0;padding:3px 9px;font-size:.72rem;font-weight:700}.pr-confidence.is-high{background:#16306E;color:#fff}.pr-confidence.is-medium{background:#e4e7ec;color:#55585f}
+.pr-insight p{margin:8px 0 0;color:#3f423c;font-size:.93rem;line-height:1.75;word-break:keep-all}.pr-insight-evidence{color:#6f716c!important;font-size:.78rem!important}
+.pr-practical{margin:12px 0 0;padding:11px 14px;background:#fbf6ec;border-left:3px solid #D9A441;font-size:.92rem;line-height:1.72;word-break:keep-all}.pr-practical strong{display:block;margin-bottom:4px;color:#8b6728;font-size:.76rem;letter-spacing:.04em}
+.pr-warn{padding:14px 16px;background:#fff6e5;border-left:4px solid #D9A441;font-size:.9rem;line-height:1.75;word-break:keep-all}.pr-warn strong{display:block;color:#8b6728}
+.pr-report-question>p{margin:6px 0 0;color:#43463f;font-size:.9rem;line-height:1.75;word-break:keep-all}.pr-report-question>p.pr-base{margin:0 0 9px;color:#6f716c;font-size:.74rem;line-height:1.5}.pr-report-question>p+.pr-chart{margin-top:10px}
+.pr-report-perspective ul{margin:12px 0 0;padding:0;list-style:none}.pr-report-perspective li{margin-top:10px;padding-left:13px;border-left:3px solid #d8d8d2;font-size:.9rem;line-height:1.7}.pr-report-perspective small{display:block;margin-top:2px;color:#858781;font-size:.76rem}
+.doc-colophon{padding-top:22px;border-top:1px solid var(--line);color:#9a9c95;font-size:.71rem;line-height:1.75;word-break:keep-all}.doc-colophon p{margin:0 0 6px}.doc-colophon strong{color:#4f524d}.doc-colophon a{color:var(--cobalt)}
+@media (max-width:900px){.report-toolbar{grid-template-columns:1fr auto}.rt-title{display:none}.pr-kpi-grid{grid-template-columns:1fr 1fr}
+.pr-chart-row{grid-template-columns:minmax(70px,110px) 1fr auto}.pr-report-meta div{grid-template-columns:92px minmax(0,1fr)}.pr-report-table{font-size:.7rem}.pr-report-table td:nth-child(2){white-space:normal}.pr-report-table th,.pr-report-table td{padding:4px 5px}.doc-cover-meta{grid-template-columns:1fr}}
+@media print{@page{size:820px 1160px;margin:0}html,body{background:#fff}.report-toolbar,.doc-measure,.no-print{display:none!important}
+.report-viewer{gap:0;padding:0}.doc-page{width:820px;height:1160px;min-height:0;overflow:hidden;box-shadow:none;break-after:page;page-break-after:always}.doc-page:last-child{break-after:auto}
+.doc-page.is-cover,.pr-chart-fill,.pr-chart-track,.pr-kpi,.pr-insight,.pr-practical,.pr-warn,.pr-confidence,.doc-sec,.pr-report-summary>li::before{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+"""
+
+# 블록 실측 → 지면 채우기 → 꼬리 균형. 기존 DocumentViewer 와 같은 규칙.
+PAGER_JS = r"""
+(function(){
+  var blocks=[].slice.call(document.querySelectorAll('#doc-src > .doc-block'));
+  var viewer=document.getElementById('viewer'), measure=document.getElementById('doc-measure');
+  var foot=viewer.dataset.foot, head=viewer.dataset.head, badge=viewer.dataset.badge;
+  function page(n,total){
+    var a=document.createElement('article');a.className='doc-page';a.dataset.page=n;
+    a.innerHTML='<p class="doc-runhead"><span>'+badge+'</span>'+head+'</p><div class="doc-body"></div>'+
+      '<footer class="doc-page-foot"><span>'+foot+'</span><span class="pno"></span></footer>';return a;}
+  function pack(){
+    var cs=getComputedStyle(measure), cap=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--paper-h'))
+      -parseFloat(cs.paddingTop)-parseFloat(cs.paddingBottom)-60;
+    var body=measure.querySelector('.doc-body');body.innerHTML='';
+    blocks.forEach(function(b){body.appendChild(b.cloneNode(true));});
+    var hs=[].map.call(body.children,function(n){var s=getComputedStyle(n);return n.getBoundingClientRect().height+parseFloat(s.marginTop||0)+parseFloat(s.marginBottom||0);});
+    var pages=[];
+    if(window.innerWidth<900||!(cap>200)){pages=[blocks.map(function(_,i){return i;})];}
+    else{var cur=[],used=0;hs.forEach(function(h,i){
+        // 제목·절머리 블록은 다음 블록과 떨어지지 않게(고아 제목 방지)
+        var keep=blocks[i].classList.contains('keep')&&i+1<hs.length?hs[i+1]:0;
+        if(cur.length&&used+h+keep>cap){pages.push(cur);cur=[];used=0;}cur.push(i);used+=h;});
+      if(cur.length)pages.push(cur);
+      var sum=function(a){return a.reduce(function(t,i){return t+hs[i];},0);},FLOOR=cap*.4;
+      while(pages.length>1){var last=pages[pages.length-1],prev=pages[pages.length-2];
+        if(sum(last)>=FLOOR||prev.length<2)break;var m=prev[prev.length-1];if(sum(prev)-hs[m]<FLOOR)break;prev.pop();last.unshift(m);}
+      if(pages.length>1){var l=pages[pages.length-1],p=pages[pages.length-2];if(sum(l)<cap*.2&&sum(p)+sum(l)<=cap*1.15){[].push.apply(p,l);pages.pop();}}}
+    [].slice.call(viewer.querySelectorAll('.doc-page:not(.is-cover):not(.doc-measure)')).forEach(function(n){n.remove();});
+    var total=pages.length+1;
+    pages.forEach(function(idx,pi){var pg=page(pi+2,total),b=pg.querySelector('.doc-body');
+      idx.forEach(function(i){var node=blocks[i].cloneNode(true);if(b.children.length===0)node.classList.remove('gap');b.appendChild(node);});
+      pg.querySelector('.pno').textContent=(pi+2)+' / '+total;viewer.insertBefore(pg,measure);});
+    document.querySelector('.is-cover .pno').textContent='1 / '+total;document.getElementById('pg-total').textContent=total;track();
+  }
+  function track(){var nodes=[].slice.call(viewer.querySelectorAll('[data-page]')),line=window.innerHeight/3,act=nodes[0];
+    nodes.forEach(function(n){if(n.getBoundingClientRect().top<=line)act=n;});if(act)document.getElementById('pg-cur').textContent=act.dataset.page;}
+  pack();if(document.fonts&&document.fonts.ready)document.fonts.ready.then(pack);
+  var t;window.addEventListener('resize',function(){clearTimeout(t);t=setTimeout(pack,150);});
+  window.addEventListener('scroll',track,{passive:true});
+})();
+"""
 
 
 def build_html(res: dict, notes: dict | None = None) -> str:
@@ -503,110 +520,226 @@ def build_html(res: dict, notes: dict | None = None) -> str:
     attrs = meta.get("breakdown") or default_breakdown(filt)
     qnotes = notes.get("questions", {})
     snotes = notes.get("sections", {})
-    sec_title = OrderedDict((s["id"], s["title"]) for s in survey.get("sections", []))
-    if not sec_title:
-        sec_title["_"] = "문항별 결과"
+    title = survey.get("title") or "설문"
+    mode = filt.get("mode", "general")
+    mode_txt = "전문가(직업명 근사)" if mode == "expert" else "일반인(성인)"
+    date = meta.get("created", "")[:10]
 
     def cond_text():
         bits = []
         for k in ("sex", "age_band", "province", "region_group", "occupation_group",
                   "education_level", "marital_status", "family_group"):
             if filt.get(k):
-                bits.append(f"{ATTR_LABEL[k]}: {', '.join(filt[k])}")
+                bits.append(f"{ATTR_LABEL[k]} {'/'.join(filt[k])}")
         if filt.get("age_min") is not None or filt.get("age_max") is not None:
-            bits.append(f"나이: {filt.get('age_min', 19)}~{filt.get('age_max', 99)}세")
+            bits.append(f"만 {filt.get('age_min', 19)}~{filt.get('age_max', 99)}세")
         if filt.get("occupation_keywords"):
-            bits.append("직업 키워드: " + ", ".join(filt["occupation_keywords"]))
-        if filt.get("occupation_exclude"):
-            bits.append("제외 키워드: " + ", ".join(filt["occupation_exclude"]))
-        if filt.get("quotas"):
-            bits.append("할당: " + ", ".join(f'{q.get("label")} {float(q["share"]) * 100:.0f}%' for q in filt["quotas"]))
-        return " / ".join(bits) or "조건 없음(전국 성인)"
+            bits.append("직업명 " + "·".join(filt["occupation_keywords"]))
+        return ", ".join(bits)
 
-    mode = filt.get("mode", "general")
-    mode_txt = f"전문가 근사 — {filt.get('expert_label', '직업 조건으로 고른 집단')}" if mode == "expert" else "일반인(성인)"
-    out = [f'<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">'
-           f'<meta name="viewport" content="width=device-width,initial-scale=1">'
-           f'<title>{esc(survey.get("title", "설문"))} — kosensus 가상 응답 보고서</title><style>{CSS}</style></head>'
-           f'<body><div class="wrap"><header><h1>{esc(survey.get("title", "설문"))}</h1>'
-           f'<p class="sub">kosensus 가상 응답 시뮬레이션 보고서 · {esc(meta.get("created", ""))}</p></header>']
-    out.append('<div class="meta">'
-               f'<div><small>응답자 유형</small><b>{esc(mode_txt)}</b></div>'
-               f'<div><small>표본</small><b>{meta["n"]:,}명</b><small>조건에 맞는 페르소나 {meta["pool_n"]:,}명 중 {"할당 " if filt.get("quotas") else ""}무작위</small></div>'
-               f'<div class="wide"><small>조건</small><b>{esc(cond_text())}</b></div>'
-               f'<div><small>문항 수</small><b>{len(survey["questions"])}개</b><small>시드 {meta["seed"]}</small></div></div>')
-    out.append('<div class="warn"><b>실제 응답이 아닌 가상 응답입니다</b>'
-               '통계 기반 합성 페르소나에 Claude 가 문항별로 정한 응답 규칙을 적용해 만든 결과입니다. '
-               '실제 조사를 대신할 수 없으며, 논문·정책 근거 자료로 쓰면 안 됩니다. 문항 점검, 응답 분포 예상, '
-               '분석 계획 수립 같은 예비조사 용도로 쓰세요.'
-               + (f' 전문가 모드는 직업명이 비슷한 페르소나로 근사한 것으로, 실제 전문가 집단과 경력·소속 구성이 다를 수 있습니다.' if mode == "expert" else "")
-               + "</div>")
-    toc = ['<a href="#summary">요약</a>', '<a href="#checks">문항 점검</a>', '<a href="#who">응답자 구성</a>']
-    toc += [f'<a href="#sec-{esc(k)}">{esc(v)}</a>' for k, v in sec_title.items()]
-    toc.append('<a href="#method">방법·출처</a>')
-    out.append('<nav class="toc">' + "".join(toc) + "</nav>")
+    target = (filt.get("expert_label") if mode == "expert" else None) or \
+        ("만 19세 이상 성인 남녀" + (f" ({cond_text()})" if cond_text() else ""))
+    blocks: list[tuple[str, str]] = []  # (클래스, html)
 
+    def push(html_: str, cls: str = ""):
+        blocks.append((cls, html_))
+
+    # ---------- 01 조사 개요 ----------
+    push(section_head("01", "조사 개요", "조사 설계와 응답자 구성입니다. 모든 수치는 아래 조건에서 만든 가상 응답으로 산출되었습니다."), "keep")
+    push('<div class="pr-warn"><strong>가상 응답 보고서입니다</strong>'
+         '통계청 분포에 맞춘 합성 페르소나에 Claude 가 문항별로 정한 응답 규칙을 적용해 만든 결과입니다. '
+         '실제 조사를 대신할 수 없으며 논문·정책의 근거 자료로 쓰면 안 됩니다. 문항 점검, 응답 분포 예상, 분석 계획 수립 같은 예비조사 용도로 쓰세요.'
+         + (" 전문가 모드는 직업명이 비슷한 페르소나로 근사한 것이라 실제 전문가 집단과 소속·경력 구성이 다를 수 있습니다." if mode == "expert" else "")
+         + "</div>")
+    quotas = filt.get("quotas") or []
+    design = [("조사 방법", f"합성 페르소나 가상 응답 시뮬레이션 ({'직업 할당' if quotas else '단순'} 무작위 추출)"),
+              ("조사 대상", esc(target)),
+              ("응답자 유형", esc(mode_txt)),
+              ("응답자 수", f"{meta['n']:,}명 (조건에 맞는 페르소나 {meta['pool_n']:,}명 중)"),
+              ("문항 수", f"{len(survey['questions'])}개"),
+              ("조사 일시", esc(meta.get("created", "")))]
+    if cond_text() and mode == "expert":
+        design.insert(2, ("추출 조건", esc(cond_text())))
+    if quotas:
+        design.insert(3, ("할당", esc(", ".join(f"{q.get('label')} {float(q['share']) * 100:.0f}%" for q in quotas))))
+    design += [("응답 규칙", "Claude 가 문항별로 작성(기본 분포·집단별 가감·앞 문항 연관·공통 성향 요인)"),
+               ("재현 정보", f"시드 {meta['seed']} · kosensus {esc(meta.get('version', ''))}")]
+    push("<h3>조사 설계</h3>" + dl(design), "gap")
+    push("<h3>응답자 특성</h3>" + base_note("전체 응답자", meta["n"], "단일 응답", "%"), "gap keep")
+    axes = (["quota"] if any(r["person"].get("quota") for r in rows) else []) + PROFILE_AXES
+    pool_dist = meta.get("pool_dist") or {}
+    for i, axis in enumerate(axes):
+        counts: dict = {}
+        for r in rows:
+            v = r["person"].get(axis)
+            counts[v] = counts.get(v, 0) + 1
+        items = sorted(counts.items(), key=lambda t: -t[1])
+        if axis == "age_band":
+            from personas import AGE_BANDS
+            items = sorted(items, key=lambda t: AGE_BANDS.index(t[0]))
+        if len(items) > 10:
+            rest = sum(k for _, k in items[9:])
+            items = items[:9] + [("그 외", rest)]
+        if i == MAIN_PROFILE_AXES + (1 if axes[0] == "quota" else 0):
+            push("<h3>배경 변수</h3>", "gap keep")
+        n = len(rows)
+        chart = bar_chart([(str(v), k, k / n) for v, k in items])
+        push(f'<figure class="pr-chart-card"><figcaption>{ATTR_LABEL.get(axis, axis)}</figcaption>{chart}</figure>')
+        pdist = pool_dist.get(axis)
+        if pdist:
+            trs = "".join(f"<tr><td>{esc(v)}</td><td>{pct(k / n)}</td><td>{pct(pdist.get(str(v), 0))}</td></tr>"
+                          for v, k in items if v != "그 외")
+            push(f'<table class="pr-report-table"><caption>{ATTR_LABEL.get(axis, axis)} · 표본 대비 모집단</caption>'
+                 f"<thead><tr><th>구분</th><th>표본</th><th>모집단</th></tr></thead><tbody>{trs}</tbody></table>")
+
+    # ---------- 02 요약 ----------
+    push(section_head("02", "전반적인 조사결과 요약", "전체 문항을 관통하는 핵심 발견과 대표 수치입니다."), "gap keep")
     summary = notes.get("summary") or auto_summary(survey, stats)
-    out.append('<section id="summary"><h2>핵심 요약</h2><ul class="sum">'
-               + "".join(f"<li>{esc(s)}</li>" for s in summary) + "</ul>"
-               + ('' if notes.get("summary") else '<p class="cap">자동 요약(해석 메모 없음)</p>') + "</section>")
+    push("<h3>핵심 발견</h3>" + _summary_items(summary)
+         + ("" if notes.get("summary") else '<p class="pr-base">자동 요약(해석 메모 없음)</p>'), "gap")
+    kpis = []
+    for q in survey["questions"]:
+        hs = headline_stat(q, stats[q["id"]])
+        if hs:
+            kpis.append(f'<div class="pr-kpi"><span class="pr-kpi-q">{esc(_qno(q))}</span><strong>{esc(hs[0])}</strong>'
+                        f'<span class="pr-kpi-caption">{esc(hs[1])}</span><p>{esc(q["text"][:60])}{"…" if len(q["text"]) > 60 else ""}</p></div>')
+    push("<h3>문항별 대표 수치</h3>", "gap keep")
+    for i in range(0, len(kpis), 8):  # 8개씩(두 줄) 끊어 지면에 흘린다
+        push('<div class="pr-kpi-grid">' + "".join(kpis[i:i + 8]) + "</div>")
+    if notes.get("insights"):
+        push("<h3>문항을 가로지르는 패턴</h3>", "gap keep")
+        for ins in notes["insights"]:
+            conf = str(ins.get("confidence", "MEDIUM")).upper()
+            ev = ins.get("evidence") or []
+            push(f'<article class="pr-insight"><header><strong>{esc(ins.get("title", ""))}</strong>'
+                 f'<span class="pr-confidence is-{"high" if conf == "HIGH" else "medium"}">{"근거 강함" if conf == "HIGH" else "근거 보통"}</span></header>'
+                 f'<p>{esc(ins.get("body", ""))}</p>'
+                 + (f'<p class="pr-insight-evidence">근거 문항 · {esc(", ".join(map(str, ev)))}</p>' if ev else "")
+                 + "</article>")
+    checks = pretest_checks(survey, stats) + list(notes.get("pretest", []))
+    push("<h3>예비조사 문항 점검</h3>" + base_note("가상 응답 기준", meta["n"], "자동 점검 + 검토 의견"), "gap keep")
+    if checks:
+        for i in range(0, len(checks), 6):
+            trs = "".join(f'<tr><td>{esc(c.get("q", "-"))}</td><td>{esc(c.get("kind", "검토 의견"))}</td><td>{esc(c.get("msg", ""))}</td></tr>'
+                          for c in checks[i:i + 6])
+            push(f'<table class="pr-report-table"><thead><tr><th>문항</th><th>유형</th><th>내용</th></tr></thead><tbody>{trs}</tbody></table>')
+    else:
+        push("<p>자동 점검에서 걸린 문항이 없습니다.</p>")
+    if notes.get("implications"):
+        push(f'<h3>시사점 및 제언</h3><p class="pr-report-question" style="white-space:pre-line;margin:0">{esc(notes["implications"])}</p>', "gap")
 
-    checks = pretest_checks(survey, stats)
-    extra = notes.get("pretest", [])
-    rows_html = "".join(f'<tr><td>{esc(c["q"])}</td><td>{esc(c["kind"])}</td><td>{esc(c["msg"])}</td></tr>' for c in checks)
-    rows_html += "".join(f'<tr><td>{esc(c.get("q", "-"))}</td><td>{esc(c.get("kind", "검토 의견"))}</td>'
-                         f'<td>{esc(c.get("msg", ""))}</td></tr>' for c in extra)
-    out.append('<section id="checks"><h2>예비조사 문항 점검</h2>'
-               + (f'<table class="t checks"><tr><th>문항</th><th>유형</th><th>내용</th></tr>{rows_html}</table>'
-                  if rows_html else "<p>자동 점검에서 걸린 문항이 없습니다.</p>")
-               + '<p class="cap">자동 점검: 천장·바닥효과(85% 이상), 판단 유보 25% 이상, 분기 후 30명 미만, 3% 미만 보기, 기타 10% 이상. '
-                 '가상 응답 기준이므로 실제 예비조사로 다시 확인하세요.</p></section>')
-
-    out.append(f'<section id="who"><h2>응답자 구성</h2>{composition(rows)}</section>')
-
-    for sid, stitle in sec_title.items():
-        qs = [q for q in survey["questions"] if q.get("section", "_") == sid]
-        if not qs:
+    # ---------- 03 세부 결과 ----------
+    push(section_head("03", "세부 조사 결과", "문항별 응답 분포와 집단 간 차이입니다. 차이가 큰 집단 비교만 여기에 싣고 나머지는 04 참고자료에 둡니다."), "gap keep")
+    sec_title = OrderedDict((s["id"], s["title"]) for s in survey.get("sections", []))
+    qmap = {q["id"]: q for q in survey["questions"]}
+    rest_tables: list[tuple[dict, list[tuple[str, list]]]] = []
+    cur_sec = None
+    for q in survey["questions"]:
+        st = stats[q["id"]]
+        if q.get("section") != cur_sec:
+            cur_sec = q.get("section")
+            if cur_sec in sec_title:
+                push(f'<p class="doc-sec">{esc(sec_title[cur_sec])}</p>'
+                     + (f'<p class="pr-report-question" style="margin:10px 0 0;font-size:.9rem;color:#43463f;line-height:1.75">{esc(snotes[cur_sec])}</p>' if snotes.get(cur_sec) else ""),
+                     "gap keep")
+        note = qnotes.get(q["id"])
+        interp, notable = (note.get("text"), note.get("notable")) if isinstance(note, dict) else (note, None)
+        target_q = "전체 응답자" if not q.get("ask_if") else "분기 해당자(" + ask_text(q, qmap) + ")"
+        unit = "%" if q["type"] in ("single", "multi", "open", "likert") else q.get("unit", "")
+        body = (f'<section class="pr-report-question"><h3><b>{esc(_qno(q))}</b>{esc(q["text"])}</h3>'
+                + base_note(target_q, st["answered"], TYPE_LABEL[q["type"]], unit)
+                + (f"<p>{esc(interp)}</p>" if interp else "")
+                + question_chart(q, st)
+                + (f'<p class="pr-practical"><strong>주목할 점</strong>{esc(notable)}</p>' if notable else "")
+                + "</section>")
+        push(body, "gap")
+        if q["type"] == "open":
             continue
-        out.append(f'<section id="sec-{esc(sid)}"><h2>{esc(stitle)}</h2>')
-        if snotes.get(sid):
-            out.append(f'<div class="note">{esc(snotes[sid])}</div>')
-        i = 0
-        while i < len(qs):
-            q = qs[i]
-            if q["type"] == "likert":
-                j = i
-                group = []
-                while (j < len(qs) and qs[j]["type"] == "likert" and qs[j].get("scale") == q.get("scale")
-                       and qs[j].get("dk") == q.get("dk") and qs[j].get("ask_if") == q.get("ask_if")):
-                    group.append(qs[j])
-                    j += 1
-                if len(group) >= 2:
-                    subs = "".join(render_question(g, stats[g["id"]], rows, attrs, qnotes.get(g["id"]), in_group=True)
-                                   for g in group)
-                    out.append(f'<div class="q"><h4><b>{esc(group[0].get("number"))}~{esc(group[-1].get("number"))}</b> {esc(group[0].get("block_title", "같은 척도 문항 묶음"))}</h4>'
-                               + render_likert_block(group, stats)
-                               + f'<details class="grp"><summary>문항별 표·집단별 보기 ({len(group)}개)</summary>{subs}</details>'
-                               + "".join(f'<div class="note"><b>{esc(g.get("number"))}</b> {esc(qnotes[g["id"]])}</div>'
-                                         for g in group if qnotes.get(g["id"])) + "</div>")
-                    i = j
-                    continue
-            out.append(render_question(q, stats[q["id"]], rows, attrs, qnotes.get(q["id"])))
-            i += 1
-        out.append("</section>")
+        shown, rest = [], []
+        for attr in attrs:
+            gs = [g for g in group_stats(q, rows, attr) if g.get("answered", 0) > 0]
+            if len(gs) < 2:
+                continue
+            (shown if is_notable_gap(q, group_gap(q, gs)) else rest).append((attr, crosstab_rows(q, gs)))
+        for attr, crow in shown:
+            gap = group_gap(q, [g for g in group_stats(q, rows, attr) if g.get("answered", 0) > 0])
+            cap = f"{ATTR_LABEL.get(attr, attr)} · 집단 간 차이 " + (f"{gap:.2f}점" if q["type"] == "likert" else f"{gap * 100:.0f}%p")
+            push(crosstab_table(cap, crow))
+        if rest:
+            rest_tables.append((q, rest))
 
+    # ---------- 04 참고자료 ----------
+    push(section_head("04", "참고자료", "용어 정의와 방법론, 전체 교차 분석표입니다."), "gap keep")
+    push("<h3>주요 용어 안내</h3>" + dl([
+        ("Base", "해당 문항에 응답한 대상과 응답자 수입니다. 분기 문항은 응답 대상이 줄어듭니다."),
+        ("단일 응답", "보기 중 1개만 선택해 합계가 100%가 됩니다."),
+        ("중복 응답", "보기를 1개 이상 선택할 수 있어 합계가 100%를 넘을 수 있습니다. 단일 응답 수치와 직접 비교할 수 없습니다."),
+        ("평가형 응답", "척도 문항의 응답 분포와 평균 점수입니다. '판단하기 어렵다' 같은 척도 밖 보기는 평균에서 뺍니다."),
+        ("상위 응답", "5점 척도는 상위 두 단계(그렇다+매우 그렇다), 3점 이하 척도는 가장 높은 단계의 비율입니다."),
+        ("비율(%)", "반올림 처리하여 합계가 100이 되지 않을 수 있습니다."),
+        ("낮은 N", "표에서 흐리게 표시된 행은 응답자가 30명 미만이라 해석에 주의가 필요합니다."),
+        ("가상 응답", "합성 페르소나에 응답 규칙을 적용해 계산한 응답입니다. 실제 사람의 응답이 아닙니다."),
+        ("모집단", "조건에 맞는 페르소나 전체입니다. 조건이 없으면 통계청 분포에 맞춘 만 19세 이상 성인 100만 명입니다."),
+    ]), "gap")
+    push("<h3>방법론</h3>" + dl([
+        ("표본 추출", f"조건에 맞는 페르소나 {meta['pool_n']:,}명 중 {meta['n']:,}명을 시드 {meta['seed']}로 {'직업 할당에 따라 ' if quotas else ''}무작위 추출"),
+        ("응답 생성", "Claude 가 문항마다 응답 규칙을 정하고, 스크립트가 각 페르소나에 계산으로 적용했습니다. 응답 생성 단계에서는 AI 를 부르지 않으며, 같은 설문·조건·시드면 같은 결과가 나옵니다."),
+        ("신뢰구간", "95% 정규근사. 가상 표본 안의 흔들림만 나타내며 실제 모집단 추정 오차가 아닙니다."),
+        ("집단 차이 표시", "척도 평균 0.3점 이상, 선택 비율 10%p 이상 차이 나는 집단 비교만 03 장에 싣습니다(유의성 검정 아님)."),
+        ("한계", "응답 규칙은 공개 통계와 상식에 기댄 추정입니다. 페르소나는 만 19세 이상 일반 성인 합성 인구로, 소속·경력·담당 업무 정보가 없습니다."),
+        ("데이터 출처", f'{DATA_SOURCE}, <a href="https://huggingface.co/datasets/nvidia/Nemotron-Personas-Korea">huggingface.co/datasets/nvidia/Nemotron-Personas-Korea</a>'),
+    ]), "gap")
+    if rest_tables:
+        push("<h3>전체 교차 분석표</h3>", "gap keep")
+        for q, rest in rest_tables:
+            rows_html = ""
+            for attr, crow in rest:
+                for j, (s_, n_, r_, low) in enumerate(crow):
+                    lab = esc(ATTR_LABEL.get(attr, attr)) if j == 0 else ""
+                    rows_html += f'<tr class="{"is-low-n" if low else ""}"><td>{lab}</td><td>{esc(s_)}</td><td>{n_}</td><td>{esc(r_)}</td></tr>'
+            push(f'<table class="pr-report-table"><caption>{esc(_qno(q))}. {esc(q["text"][:70])}</caption>'
+                 f"<thead><tr><th>구분</th><th>세그먼트</th><th>N</th><th>결과</th></tr></thead><tbody>{rows_html}</tbody></table>")
     csv_b64 = raw_csv(survey, rows)
     fname = f'kosensus_{meta.get("seed")}_{meta["n"]}.csv'
-    out.append('<section id="method"><h2>방법·출처</h2><footer>'
-               f'<p><b>만든 방법.</b> 조건에 맞는 페르소나 {meta["pool_n"]:,}명 중 {meta["n"]:,}명을 시드 {meta["seed"]}로 {"직업 할당에 따라 " if filt.get("quotas") else ""}무작위 추출했습니다. '
-               'Claude 가 문항마다 응답 규칙(기본 분포, 인구집단별 가감, 앞 문항 응답과의 연관, 공통 성향 요인)을 정했고, '
-               '이 규칙을 각 페르소나에 계산으로 적용해 응답을 만들었습니다(응답 생성 단계에서는 AI 를 부르지 않음). '
-               '같은 설문·조건·시드면 같은 결과가 나옵니다. 신뢰구간은 가상 표본 안에서의 흔들림만 나타내며 실제 모집단 추정 오차가 아닙니다.</p>'
-               f'<p><b>한계.</b> 응답 규칙은 공개 통계와 일반 상식에 기댄 추정이고, 특정 집단의 실제 의견을 측정한 값이 아닙니다. '
-               '페르소나는 만 19세 이상 일반 성인을 통계 분포에 맞춰 합성한 것으로, 특정 직무 전문가 집단의 소속·경력 구성은 담고 있지 않습니다.</p>'
-               f'<p><b>데이터 출처.</b> NVIDIA, <i>Nemotron-Personas-Korea</i> (2026), CC BY 4.0, '
-               'https://huggingface.co/datasets/nvidia/Nemotron-Personas-Korea — 인구통계 열만 사용했습니다.</p>'
-               f'<p><b>도구.</b> kosensus {esc(meta.get("version", ""))} (https://github.com/LuxuryFlower/kosensus)</p>'
-               f'<p><a class="dl" download="{fname}" href="data:text/csv;base64,{csv_b64}">가상 응답 원자료 CSV 내려받기</a></p>'
-               "</footer></section></div></body></html>")
-    return "".join(out)
+    push(f'<div class="doc-colophon"><p><strong>kosensus</strong> · {esc(date)} 발행 · 가상 설문 보고서</p>'
+         f"<p>{DISCLAIMER}</p><p>데이터: {DATA_SOURCE}</p>"
+         f'<p class="no-print"><a download="{fname}" href="data:text/csv;base64,{csv_b64}">가상 응답 원자료 CSV 내려받기</a></p></div>', "gap")
+
+    # ---------- 조립 ----------
+    foot = esc(f"kosensus · {title}")
+    head_title = esc(title)
+    badge = "가상 설문"
+    src = "".join(f'<div class="doc-block {cls}">{h}</div>' for cls, h in blocks)
+    cover_meta = (f"<div><dt>응답자 수</dt><dd>N={meta['n']:,}</dd></div>"
+                  f"<div><dt>대상</dt><dd>{esc(target)}</dd></div>"
+                  f"<div><dt>조사일</dt><dd>{esc(date)}</dd></div>")
+    return (
+        '<!DOCTYPE html><html lang="ko"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1">'
+        f"<title>{head_title} — kosensus 가상 설문 보고서</title>"
+        '<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/static/pretendard.min.css">'
+        f"<style>{CSS}</style></head><body>"
+        '<div class="report-toolbar"><div class="rt-left"><span class="rt-brand">KOSENSUS</span>'
+        f'<span class="rt-doc">{badge}</span></div><p class="rt-title">{head_title}</p>'
+        '<div class="rt-right"><span class="rt-pages"><strong id="pg-cur">1</strong> / <span id="pg-total">-</span></span>'
+        '<button type="button" onclick="window.print()">PDF로 저장</button></div></div>'
+        f'<div class="report-viewer" id="viewer" data-foot="{foot}" data-head="{head_title}" data-badge="{badge}">'
+        '<article class="doc-page is-cover" data-page="1"><div class="doc-cover">'
+        '<div class="doc-cover-top"><i></i><span>KOSENSUS</span></div>'
+        f'<p class="doc-cover-serial">PERSONA SURVEY SIMULATION · {esc(mode_txt)}</p>'
+        f"<h1>{head_title}</h1>"
+        '<p class="doc-cover-lead">한국인 합성 페르소나 100만 명 가운데 표지에 적힌 조건으로 뽑은 응답자의 가상 응답을 집계한 보고서입니다. '
+        "모든 수치는 이 조건에서 산출되었습니다.</p>"
+        '<p class="doc-cover-sim">실제 응답이 아닌 가상 응답 · 예비조사용</p>'
+        f'<div class="doc-cover-rule"></div><dl class="doc-cover-meta">{cover_meta}</dl></div>'
+        f'<footer class="doc-page-foot"><span>{foot}</span><span class="pno">1</span></footer></article>'
+        # 스크립트가 꺼진 환경에서도 읽히도록 본문을 한 장에 먼저 둔다(스크립트가 지면으로 다시 나눈다)
+        f'<article class="doc-page" data-page="2"><p class="doc-runhead"><span>{badge}</span>{head_title}</p>'
+        f'<div class="doc-body" id="doc-src">{src}</div>'
+        f'<footer class="doc-page-foot"><span>{foot}</span><span class="pno"></span></footer></article>'
+        '<article class="doc-page doc-measure" id="doc-measure" aria-hidden="true"><div class="doc-body"></div></article>'
+        "</div>"
+        "<script>(function(){var s=document.getElementById('doc-src');var keep=document.createElement('div');"
+        "keep.id='doc-src';keep.hidden=true;keep.innerHTML=s.innerHTML;document.body.appendChild(keep);"
+        "s.closest('.doc-page').remove();})();</script>"
+        f"<script>{PAGER_JS}</script></body></html>")

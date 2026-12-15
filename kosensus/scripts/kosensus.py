@@ -62,12 +62,17 @@ def cmd_run(a):
         sys.exit(1)
     pool = PersonaPool()
     people, pool_n = pool.sample(filters, a.n, a.seed)
+    idx = pool.select(filters)  # 표본 대비 모집단(조건 해당 페르소나 전체) 비교용
+    pool_dist = {}
+    for key in ("sex", "age_band", "region_group", "education_level", "occupation_group",
+                "family_group", "marital_status"):
+        pool_dist[key] = {v: k / pool_n for v, k in pool.breakdown(idx, key)}
     rows = simulate(survey, people, a.seed)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     res = {
         "meta": {"version": VERSION, "seed": a.seed, "n": len(people), "pool_n": pool_n,
-                 "requested_n": a.n, "quota_report": pool.quota_report or None,
+                 "requested_n": a.n, "quota_report": pool.quota_report or None, "pool_dist": pool_dist,
                  "created": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
                  "breakdown": [b for b in (a.breakdown or "").split(",") if b] or None},
         "filters": filters, "survey": survey, "responses": rows,

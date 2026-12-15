@@ -147,6 +147,36 @@ class CliTest(unittest.TestCase):
             self.assertIn("실제 응답이 아닌 가상 응답", html)
             self.assertIn("Nemotron-Personas-Korea", html)
             self.assertIn("data:text/csv;base64,", html)
+            for head in ("01 / 조사 개요", "02 / 전반적인 조사결과 요약", "03 / 세부 조사 결과", "04 / 참고자료"):
+                self.assertIn(head, html)
+            self.assertIn("[Base: 전체 응답자, N=200", html)
+            self.assertIn("분기 해당자(문1 ①②③ 응답자)", html)
+
+
+class SafetyTest(unittest.TestCase):
+    """공개 저장소에 API 관련 자료가 들어가지 않게 막는다."""
+    PATTERNS = [r"AKIA[0-9A-Z]{16}", r"sk-[A-Za-z0-9_-]{20,}", r"nvapi-", r"(?i)bedrock", r"(?i)aws_(access|secret)",
+                r"(?i)api[_-]?key\s*[=:]", r"(?i)secret[_-]?key", r"(?i)bearer\s+[A-Za-z0-9._-]{10,}", r"ghp_[A-Za-z0-9]{20,}"]
+
+    def tracked_text_files(self):
+        out = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True).stdout.split()
+        files = [ROOT / f for f in out] if out else [p for p in ROOT.rglob("*") if p.is_file() and ".git" not in p.parts]
+        return [f for f in files if f.suffix in {".py", ".md", ".json", ".txt", ".html", ".yml", ".yaml", ".cfg", ".toml", ""}
+                and f.name not in {"test_kosensus.py"}]
+
+    def test_no_secrets(self):
+        import re
+        for f in self.tracked_text_files():
+            text = f.read_text(encoding="utf-8", errors="ignore")
+            for pat in self.PATTERNS:
+                self.assertIsNone(re.search(pat, text), f"{f.relative_to(ROOT)} 에 {pat}")
+
+    def test_scripts_make_no_network_calls(self):
+        import re
+        for f in SCRIPTS.glob("*.py"):
+            text = f.read_text(encoding="utf-8")
+            self.assertIsNone(re.search(r"^\s*(import|from)\s+(urllib|requests|http|socket|boto3|botocore|anthropic|openai)\b",
+                                        text, re.M), f.name)
 
 
 if __name__ == "__main__":
