@@ -1,7 +1,7 @@
 """가상 응답 결과(results.json)로 지면(A4) 조판 HTML 보고서를 만든다.
 
 - 구성: 표지 → 01 조사 개요 → 02 전반적인 조사결과 요약 → 03 세부 조사 결과 → 04 참고자료
-- 문항별 [Base] 표기·분포·평균·95% 신뢰구간, 집단 비교, 예비조사 자동 점검
+- 문항별 [Base] 표기·분포·평균, 집단 비교, 예비조사 자동 점검(조건 해당자 전원 = 전수 결과)
 - Claude 가 쓴 해석(notes.json)이 있으면 함께 넣는다
 - 파일 하나로 열린다(응답 원자료 CSV 내장). 브라우저의 'PDF로 저장'으로 A4 인쇄
 """
@@ -11,17 +11,15 @@ import base64
 import csv
 import html
 import io
-import json
-import math
 from collections import OrderedDict
 
-from simulate import SKIP
+import numpy as np
 
-Z95 = 1.96
+from stats import group_stats, stat_question  # noqa: F401
+
 ATTR_LABEL = {"sex": "성별", "age_band": "연령대", "province": "시도", "region_group": "권역",
-              "occupation_group": "직업군", "education_level": "학력",
-              "marital_status": "혼인 상태", "family_group": "가구 형태", "occupation": "직업",
-              "quota": "할당 집단"}
+              "occupation_group": "직업군", "education_level": "학력", "marital_status": "혼인 상태",
+              "family_group": "가구 형태", "occupation": "직업", "quota": "할당 집단"}
 
 
 def esc(s) -> str:
@@ -31,112 +29,19 @@ def esc(s) -> str:
 def pct(x: float, d: int = 1) -> str:
     return f"{x * 100:.{d}f}%"
 
-
-# ================= 통계 =================
-def _mean_ci(vals):
-    n = len(vals)
-    if n == 0:
-        return None, None, None
-    m = sum(vals) / n
-    if n < 2:
-        return m, 0.0, 0.0
-    sd = math.sqrt(sum((v - m) ** 2 for v in vals) / (n - 1))
-    return m, sd, Z95 * sd / math.sqrt(n)
-
-
-def _quantile(sorted_vals, q):
-    if not sorted_vals:
-        return None
-    k = (len(sorted_vals) - 1) * q
-    f, c = math.floor(k), math.ceil(k)
-    if f == c:
-        return sorted_vals[f]
-    return sorted_vals[f] + (sorted_vals[c] - sorted_vals[f]) * (k - f)
-
-
-def stat_question(q: dict, rows: list[dict]) -> dict:
-    qid, t = q["id"], q["type"]
-    asked = [r for r in rows if r["answers"].get(qid) != SKIP]
-    answered = [r for r in asked if r["answers"].get(qid) is not None]
-    st = {"id": qid, "type": t, "asked": len(asked), "answered": len(answered),
-          "nonresponse": len(asked) - len(answered)}
-    if t == "likert":
-        sc = q["scale"]
-        lo, hi = int(sc["min"]), int(sc["max"])
-        dk = q.get("dk")
-        dk_code = int(dk["code"]) if dk else None
-        vals = [r["answers"][qid] for r in answered]
-        dk_n = sum(1 for v in vals if v == dk_code) if dk else 0
-        sv = [v for v in vals if v != dk_code]
-        dist = OrderedDict((p, sum(1 for v in sv if v == p)) for p in range(lo, hi + 1))
-        m, sd, moe = _mean_ci(sv)
-        n = len(sv)
-        k = 1 if hi - lo + 1 <= 3 else 2  # 3점 이하 척도는 맨 위·맨 아래 한 단계만
-        st.update(points=list(dist.keys()), dist=dist, dk_n=dk_n, n=n, mean=m, sd=sd, moe=moe, top_k=k,
-                  top2=(sum(dist[p] for p in range(hi - k + 1, hi + 1)) / n) if n else None,
-                  bottom2=(sum(dist[p] for p in range(lo, lo + k)) / n) if n else None,
-                  dk_rate=(dk_n / len(vals)) if vals else None)
-    elif t in ("single", "multi"):
-        n = len(answered)
-        counts = OrderedDict((int(o["code"]), 0) for o in q["options"])
-        for r in answered:
-            a = r["answers"][qid]
-            for c in (a if isinstance(a, list) else [a]):
-                if c in counts:
-                    counts[c] += 1
-        props = OrderedDict()
-        for c, k in counts.items():
-            p = k / n if n else 0.0
-            props[c] = {"count": k, "p": p,
-                        "moe": Z95 * math.sqrt(p * (1 - p) / n) if n else 0.0}
-        st.update(n=n, props=props)
-        if t == "multi" and n:
-            st["avg_selected"] = sum(len(r["answers"][qid]) for r in answered) / n
-    elif t == "numeric":
-        vals = sorted(float(r["answers"][qid]) for r in answered)
-        m, sd, moe = _mean_ci(vals)
-        st.update(n=len(vals), mean=m, sd=sd, moe=moe, median=_quantile(vals, .5),
-                  p25=_quantile(vals, .25), p75=_quantile(vals, .75),
-                  min=vals[0] if vals else None, max=vals[-1] if vals else None, values=vals)
-    elif t == "open":
-        themes = OrderedDict((th["id"], {"label": th.get("label", th["id"]), "count": 0, "examples": []})
-                             for th in q["rubric"]["themes"])
-        for r in answered:
-            a = r["answers"][qid]
-            th = themes.get(a["theme"])
-            if th is None:
-                continue
-            th["count"] += 1
-            if len(th["examples"]) < 3 and a["text"] not in [e["text"] for e in th["examples"]]:
-                p = r["person"]
-                th["examples"].append({"text": a["text"],
-                                       "who": f"{p['sex']}·{p['age']}세·{p['province']}·{p['occupation']}"})
-        st.update(n=len(answered), themes=themes)
-    return st
-
-
-def group_stats(q: dict, rows: list[dict], attr: str) -> list[dict]:
-    groups: "OrderedDict[str, list]" = OrderedDict()
-    for r in rows:
-        groups.setdefault(r["person"].get(attr), []).append(r)
-    out = []
-    for g in sorted(groups, key=lambda x: str(x)):
-        s = stat_question(q, groups[g])
-        s["group"] = g
-        out.append(s)
-    return out
-
-
 # ================= 자동 점검 =================
-def pretest_checks(survey: dict, stats: dict) -> list[dict]:
+def pretest_checks(survey: dict, stats: dict, total: int | None = None) -> list[dict]:
     out = []
     for q in survey["questions"]:
         st = stats[q["id"]]
         tag = q.get("number") or q["id"]
         base = st["asked"]
-        if q.get("ask_if") and base < 30:
-            out.append({"q": tag, "kind": "분기 후 응답자 부족",
-                        "msg": f"이 문항까지 오는 응답자가 {base}명입니다. 본조사 표본 규모에서 분석이 가능한지 확인하세요."})
+        share = st.get("asked_share") if total else None
+        if q.get("ask_if") and (base < 30 or (share is not None and share < 0.25)):
+            msg = f"이 문항까지 오는 응답자가 {base:,}명" + (f"(전체의 {pct(share)})" if share is not None else "") + "입니다."
+            if share is not None:
+                msg += f" 본조사 200명이면 약 {round(200 * share)}명, 500명이면 약 {round(500 * share)}명이라 집단 비교가 가능한지 확인하세요."
+            out.append({"q": tag, "kind": "분기 후 응답자 적음", "msg": msg})
         if q["type"] == "likert" and st.get("n"):
             if st["top2"] >= 0.85:
                 out.append({"q": tag, "kind": "천장효과 예상",
@@ -181,30 +86,46 @@ def auto_summary(survey: dict, stats: dict) -> list[str]:
 
 
 
-def raw_csv(survey: dict, rows: list[dict]) -> str:
+def raw_csv(survey: dict, ans: dict, people, k: int = 1000, seed: int = 0) -> tuple[str, int]:
+    """원자료 발췌 CSV(최대 k명, 무작위). 전원 원자료는 export-csv 명령으로."""
+    n = people.n
+    rng = np.random.default_rng([seed, 4242])
+    rows = np.sort(rng.choice(n, size=min(k, n), replace=False))
     buf = io.StringIO()
     w = csv.writer(buf)
-    pcols = ["pid", "sex", "age", "age_band", "province", "region_group", "occupation_group",
+    pcols = ["sex", "age", "age_band", "province", "region_group", "occupation_group",
              "occupation", "education_level", "marital_status", "family_group"]
     qs = survey["questions"]
-    w.writerow(pcols + [q.get("number", q["id"]) for q in qs])
+    w.writerow(["pid"] + pcols + [q.get("number", q["id"]) for q in qs])
     for r in rows:
-        line = [r["person"].get(c) for c in pcols]
+        line = [int(people.idx[r])] + [people.get(c, int(r)) for c in pcols]
         for q in qs:
-            a = r["answers"].get(q["id"])
-            if a == SKIP:
-                line.append("해당없음")
-            elif a is None:
-                line.append("")
-            elif isinstance(a, list):
-                line.append(";".join(str(x) for x in a))
-            elif isinstance(a, dict):
-                line.append(a["text"])
-            else:
-                line.append(a)
+            a = ans[q["id"]][r]
+            line.append(cell_text(q, a, ans, int(r)))
         w.writerow(line)
-    return base64.b64encode(("﻿" + buf.getvalue()).encode("utf-8")).decode("ascii")
+    return base64.b64encode(("\ufeff" + buf.getvalue()).encode("utf-8")).decode("ascii"), len(rows)
 
+
+def cell_text(q: dict, a, ans: dict, r: int) -> str:
+    t = q["type"]
+    if t == "numeric":
+        if np.isinf(a):
+            return "해당없음"
+        if np.isnan(a):
+            return ""
+        return f"{a:g}"
+    a = int(a)
+    if a == -2:
+        return "해당없음"
+    if a == -1:
+        return ""
+    if t == "multi":
+        return ";".join(str(o["code"]) for bi, o in enumerate(q["options"]) if (a >> bi) & 1)
+    if t == "open":
+        th = q["rubric"]["themes"][a]
+        e = int(ans[q["id"] + "__ex"][r])
+        return (th.get("examples") or [th.get("label", "")])[e]
+    return str(a)
 
 
 def default_breakdown(filt: dict) -> list[str]:
@@ -221,6 +142,7 @@ def default_breakdown(filt: dict) -> list[str]:
 # 본문은 블록 단위로 만들고, 브라우저에서 블록 높이를 실측해 A4 지면에 채운다.
 
 DATA_SOURCE = "NVIDIA Nemotron-Personas-Korea (CC BY 4.0)"
+CENSUS = True  # 조건 해당자 전원 응답이면 표본오차 표기를 뺀다(build_html 이 정함)
 DISCLAIMER = "실제 조사 사전 검증 도구 — 실제 조사를 대체하지 않음."
 TYPE_LABEL = {"likert": "평가형 응답", "single": "단일 응답", "multi": "중복 응답",
               "numeric": "수치 응답", "open": "주관식 응답"}
@@ -239,7 +161,7 @@ def _qno(q: dict) -> str:
 
 def base_note(target: str, n, type_label: str = "", unit: str = "") -> str:
     """[Base: 대상, N=, 문항 유형, 단위] — 모든 수치의 분모를 밝힌다."""
-    bits = [f"Base: {esc(target)}", f"N={n if n is not None else '-'}"]
+    bits = [f"Base: {esc(target)}", f"N={n:,}" if isinstance(n, (int, np.integer)) else f"N={n if n is not None else '-'}"]
     if type_label:
         bits.append(esc(type_label))
     if unit:
@@ -256,7 +178,7 @@ def bar_chart(items: list[tuple[str, int, float]], peak: float | None = None) ->
         rows.append(f'<div class="pr-chart-row" title="{esc(label)}: {pct(p)} ({n}명)">'
                     f'<span class="pr-chart-label">{esc(label)}</span>'
                     f'<span class="pr-chart-track"><span class="pr-chart-fill" style="width:{w:.2f}%"></span></span>'
-                    f'<span class="pr-chart-value">{pct(p)}<small>{n:,}</small></span></div>')
+                    f'<span class="pr-chart-value">{pct(p)}<small>{int(round(n)):,}</small></span></div>')
     return '<div class="pr-chart">' + "".join(rows) + "</div>"
 
 
@@ -282,11 +204,10 @@ def headline_stat(q: dict, st: dict) -> tuple[str, str] | None:
         c, v = max(st["props"].items(), key=lambda kv: kv[1]["p"])
         return pct(v["p"]), f"1위 · {lab[c]}"
     if t == "numeric" and st.get("median") is not None:
-        whole = all(float(x).is_integer() for x in st["values"])
-        return f"{_num(st['median'], whole)}{q.get('unit', '')}", "중앙값"
+        return f"{_num(st['median'], st['whole'])}{q.get('unit', '')}", "중앙값"
     if t == "open":
         top = max(st["themes"].values(), key=lambda v: v["count"])
-        return pct(top["count"] / st["n"]) if st["n"] else "-", f"1위 · {top['label']}"
+        return pct(top["count"] / st["wn"]) if st["wn"] else "-", f"1위 · {top['label']}"
     return None
 
 
@@ -303,7 +224,8 @@ def question_chart(q: dict, st: dict) -> str:
         line = ""
         if st["mean"] is not None:
             k = "가장 높은 단계" if st.get("top_k") == 1 else "상위 두 단계"
-            line = (f'<p class="pr-stat-line">평균 {st["mean"]:.2f}점 (±{st["moe"]:.2f}) · {k} {pct(st["top2"])}'
+            ci = "" if CENSUS else f' (±{st["moe"]:.2f})'
+            line = (f'<p class="pr-stat-line">평균 {st["mean"]:.2f}점{ci} · {k} {pct(st["top2"])}'
                     + (f' · {esc(q["dk"]["label"])} {pct(st["dk_rate"])}' if q.get("dk") else "") + "</p>")
         return bar_chart(items, 1.0) + line
     if t in ("single", "multi"):
@@ -313,14 +235,15 @@ def question_chart(q: dict, st: dict) -> str:
         extra = f'<p class="pr-stat-line">1인 평균 {st["avg_selected"]:.1f}개 선택</p>' if t == "multi" and st.get("avg_selected") else ""
         return bar_chart(items, 1.0 if t == "single" else None) + extra
     if t == "numeric" and st["n"]:
-        whole = all(float(x).is_integer() for x in st["values"])
+        whole = st["whole"]
         u = esc(q.get("unit", ""))
+        ci = "가중 평균" if CENSUS else f'±{_num(st["moe"], False)}'
         return (f'<div class="pr-kpi-grid">'
-                f'<div class="pr-kpi"><span class="pr-kpi-q">평균</span><strong>{_num(st["mean"], False)}{u}</strong><span class="pr-kpi-caption">±{_num(st["moe"], False)}</span></div>'
+                f'<div class="pr-kpi"><span class="pr-kpi-q">평균</span><strong>{_num(st["mean"], False)}{u}</strong><span class="pr-kpi-caption">{ci}</span></div>'
                 f'<div class="pr-kpi"><span class="pr-kpi-q">중앙값</span><strong>{_num(st["median"], whole)}{u}</strong><span class="pr-kpi-caption">사분위 {_num(st["p25"], whole)}~{_num(st["p75"], whole)}</span></div>'
                 f'<div class="pr-kpi"><span class="pr-kpi-q">범위</span><strong>{_num(st["min"], whole)}~{_num(st["max"], whole)}</strong><span class="pr-kpi-caption">최소~최대</span></div></div>')
     if t == "open":
-        tot = st["n"] or 1
+        tot = st["wn"] or 1
         items = sorted(((v["label"], v["count"], v["count"] / tot) for v in st["themes"].values()), key=lambda x: -x[2])
         quotes = "".join(f'<li>“{esc(e["text"])}”<small>— {esc(e["who"])}</small></li>'
                          for v in sorted(st["themes"].values(), key=lambda v: -v["count"]) for e in v["examples"][:1])
@@ -335,7 +258,8 @@ def crosstab_rows(q: dict, gs: list[dict]) -> list[tuple[str, int, str, bool]]:
     for g in gs:
         n = g.get("answered", 0)
         if q["type"] == "likert":
-            res = f'평균 {g["mean"]:.2f} ±{g["moe"]:.2f} · 상위 {pct(g["top2"], 0)}' if g.get("mean") is not None else "-"
+            ci = "" if CENSUS else f' ±{g["moe"]:.2f}'
+            res = f'평균 {g["mean"]:.2f}{ci} · 상위 {pct(g["top2"], 0)}' if g.get("mean") is not None else "-"
         elif q["type"] in ("single", "multi"):
             top = sorted(g["props"].items(), key=lambda kv: -kv[1]["p"])[:3]
             res = ", ".join(f"{lab[c]} {pct(v['p'], 0)}" for c, v in top) if n else "-"
@@ -514,9 +438,12 @@ PAGER_JS = r"""
 
 def build_html(res: dict, notes: dict | None = None) -> str:
     notes = notes or {}
-    survey, rows, meta = res["survey"], res["responses"], res["meta"]
+    global CENSUS
+    survey, meta = res["survey"], res["meta"]
+    ans, w, people = res["answers"], res["w"], res["people"]
+    CENSUS = meta.get("census", True)
     filt = res.get("filters", {})
-    stats = {q["id"]: stat_question(q, rows) for q in survey["questions"]}
+    stats = {q["id"]: stat_question(q, ans, w, people=people) for q in survey["questions"]}
     attrs = meta.get("breakdown") or default_breakdown(filt)
     qnotes = notes.get("questions", {})
     snotes = notes.get("sections", {})
@@ -552,10 +479,13 @@ def build_html(res: dict, notes: dict | None = None) -> str:
          + (" 전문가 모드는 직업명이 비슷한 페르소나로 근사한 것이라 실제 전문가 집단과 소속·경력 구성이 다를 수 있습니다." if mode == "expert" else "")
          + "</div>")
     quotas = filt.get("quotas") or []
-    design = [("조사 방법", f"합성 페르소나 가상 응답 시뮬레이션 ({'직업 할당' if quotas else '단순'} 무작위 추출)"),
+    how = "조건 해당자 전원 응답(전수)" if CENSUS else "무작위 추출 표본"
+    if quotas:
+        how += ", 직군 할당 비율에 맞춘 가중치 적용"
+    design = [("조사 방법", f"합성 페르소나 가상 응답 시뮬레이션 — {how}"),
               ("조사 대상", esc(target)),
               ("응답자 유형", esc(mode_txt)),
-              ("응답자 수", f"{meta['n']:,}명 (조건에 맞는 페르소나 {meta['pool_n']:,}명 중)"),
+              ("응답자 수", f"{meta['n']:,}명" + (" (조건에 맞는 페르소나 전원)" if CENSUS else f" (조건에 맞는 페르소나 {meta['pool_n']:,}명 중)")),
               ("문항 수", f"{len(survey['questions'])}개"),
               ("조사 일시", esc(meta.get("created", "")))]
     if cond_text() and mode == "expert":
@@ -566,13 +496,16 @@ def build_html(res: dict, notes: dict | None = None) -> str:
                ("재현 정보", f"시드 {meta['seed']} · kosensus {esc(meta.get('version', ''))}")]
     push("<h3>조사 설계</h3>" + dl(design), "gap")
     push("<h3>응답자 특성</h3>" + base_note("전체 응답자", meta["n"], "단일 응답", "%"), "gap keep")
-    axes = (["quota"] if any(r["person"].get("quota") for r in rows) else []) + PROFILE_AXES
+    axes = (["quota"] if quotas else []) + PROFILE_AXES
+    has_filter = any(k not in ("mode", "expert_label", "note") and v for k, v in filt.items())
     pool_dist = meta.get("pool_dist") or {}
     for i, axis in enumerate(axes):
-        counts: dict = {}
-        for r in rows:
-            v = r["person"].get(axis)
-            counts[v] = counts.get(v, 0) + 1
+        codes, values = people.attr(axis)
+        ok = codes >= 0
+        cnt = np.bincount(codes[ok], minlength=len(values))
+        wsum = np.bincount(codes[ok], weights=w[ok], minlength=len(values))
+        counts = {values[c]: int(cnt[c]) for c in range(len(values)) if cnt[c] > 0}
+        wshare = {values[c]: wsum[c] / wsum.sum() for c in range(len(values)) if cnt[c] > 0}
         items = sorted(counts.items(), key=lambda t: -t[1])
         if axis == "age_band":
             from personas import AGE_BANDS
@@ -582,15 +515,15 @@ def build_html(res: dict, notes: dict | None = None) -> str:
             items = items[:9] + [("그 외", rest)]
         if i == MAIN_PROFILE_AXES + (1 if axes[0] == "quota" else 0):
             push("<h3>배경 변수</h3>", "gap keep")
-        n = len(rows)
-        chart = bar_chart([(str(v), k, k / n) for v, k in items])
+        n = people.n
+        chart = bar_chart([(str(v), k, wshare[v] if (quotas and v in wshare) else k / n) for v, k in items])
         push(f'<figure class="pr-chart-card"><figcaption>{ATTR_LABEL.get(axis, axis)}</figcaption>{chart}</figure>')
         pdist = pool_dist.get(axis)
-        if pdist:
-            trs = "".join(f"<tr><td>{esc(v)}</td><td>{pct(k / n)}</td><td>{pct(pdist.get(str(v), 0))}</td></tr>"
+        if pdist and has_filter:  # 조건이 없으면 응답자 = 전국이라 비교표가 같은 숫자
+            trs = "".join(f"<tr><td>{esc(v)}</td><td>{pct(wshare[v] if quotas else k / n)}</td><td>{pct(pdist.get(str(v), 0))}</td></tr>"
                           for v, k in items if v != "그 외")
-            push(f'<table class="pr-report-table"><caption>{ATTR_LABEL.get(axis, axis)} · 표본 대비 모집단</caption>'
-                 f"<thead><tr><th>구분</th><th>표본</th><th>모집단</th></tr></thead><tbody>{trs}</tbody></table>")
+            push(f'<table class="pr-report-table"><caption>{ATTR_LABEL.get(axis, axis)} · 응답자 대비 전국 성인</caption>'
+                 f"<thead><tr><th>구분</th><th>응답자</th><th>전국 성인(100만 명)</th></tr></thead><tbody>{trs}</tbody></table>")
 
     # ---------- 02 요약 ----------
     push(section_head("02", "전반적인 조사결과 요약", "전체 문항을 관통하는 핵심 발견과 대표 수치입니다."), "gap keep")
@@ -616,7 +549,7 @@ def build_html(res: dict, notes: dict | None = None) -> str:
                  f'<p>{esc(ins.get("body", ""))}</p>'
                  + (f'<p class="pr-insight-evidence">근거 문항 · {esc(", ".join(map(str, ev)))}</p>' if ev else "")
                  + "</article>")
-    checks = pretest_checks(survey, stats) + list(notes.get("pretest", []))
+    checks = pretest_checks(survey, stats, meta["n"]) + list(notes.get("pretest", []))
     push("<h3>예비조사 문항 점검</h3>" + base_note("가상 응답 기준", meta["n"], "자동 점검 + 검토 의견"), "gap keep")
     if checks:
         for i in range(0, len(checks), 6):
@@ -657,12 +590,12 @@ def build_html(res: dict, notes: dict | None = None) -> str:
             continue
         shown, rest = [], []
         for attr in attrs:
-            gs = [g for g in group_stats(q, rows, attr) if g.get("answered", 0) > 0]
+            gs = [g for g in group_stats(q, ans, w, people, attr) if g.get("answered", 0) > 0]
             if len(gs) < 2:
                 continue
             (shown if is_notable_gap(q, group_gap(q, gs)) else rest).append((attr, crosstab_rows(q, gs)))
         for attr, crow in shown:
-            gap = group_gap(q, [g for g in group_stats(q, rows, attr) if g.get("answered", 0) > 0])
+            gap = group_gap(q, [g for g in group_stats(q, ans, w, people, attr) if g.get("answered", 0) > 0])
             cap = f"{ATTR_LABEL.get(attr, attr)} · 집단 간 차이 " + (f"{gap:.2f}점" if q["type"] == "likert" else f"{gap * 100:.0f}%p")
             push(crosstab_table(cap, crow))
         if rest:
@@ -679,12 +612,16 @@ def build_html(res: dict, notes: dict | None = None) -> str:
         ("비율(%)", "반올림 처리하여 합계가 100이 되지 않을 수 있습니다."),
         ("낮은 N", "표에서 흐리게 표시된 행은 응답자가 30명 미만이라 해석에 주의가 필요합니다."),
         ("가상 응답", "합성 페르소나에 응답 규칙을 적용해 계산한 응답입니다. 실제 사람의 응답이 아닙니다."),
-        ("모집단", "조건에 맞는 페르소나 전체입니다. 조건이 없으면 통계청 분포에 맞춘 만 19세 이상 성인 100만 명입니다."),
+        ("전수 응답", "조건에 맞는 페르소나 전원이 응답합니다. 모든 항목을 '전체'로 두면 통계청 분포에 맞춘 만 19세 이상 성인 100만 명입니다."),
+        ("가중치", "직군 할당을 쓴 전문가 조사는 할당 비율에 맞게 집단별 가중치를 줍니다. 비율·평균은 가중 결과이고 N은 실제 인원입니다."),
     ]), "gap")
     push("<h3>방법론</h3>" + dl([
-        ("표본 추출", f"조건에 맞는 페르소나 {meta['pool_n']:,}명 중 {meta['n']:,}명을 시드 {meta['seed']}로 {'직업 할당에 따라 ' if quotas else ''}무작위 추출"),
+        ("응답자", (f"조건에 맞는 페르소나 {meta['n']:,}명 전원" if CENSUS else
+                   f"조건에 맞는 페르소나 {meta['pool_n']:,}명 중 {meta['n']:,}명을 시드 {meta['seed']}로 무작위 추출")
+         + (". 직군 할당 비율에 맞도록 집단별 가중치를 적용(비율·평균은 가중, 인원 N은 실제 수)" if quotas else "")),
         ("응답 생성", "Claude 가 문항마다 응답 규칙을 정하고, 스크립트가 각 페르소나에 계산으로 적용했습니다. 응답 생성 단계에서는 AI 를 부르지 않으며, 같은 설문·조건·시드면 같은 결과가 나옵니다."),
-        ("신뢰구간", "95% 정규근사. 가상 표본 안의 흔들림만 나타내며 실제 모집단 추정 오차가 아닙니다."),
+        ("오차", "조건 해당자 전원이 응답한 전수 결과라 표본오차가 없습니다. 결과의 불확실성은 응답 규칙(추정)에서 옵니다." if CENSUS
+         else "95% 정규근사 신뢰구간. 가상 표본 안의 흔들림만 나타내며 실제 모집단 추정 오차가 아닙니다."),
         ("집단 차이 표시", "척도 평균 0.3점 이상, 선택 비율 10%p 이상 차이 나는 집단 비교만 03 장에 싣습니다(유의성 검정 아님)."),
         ("한계", "응답 규칙은 공개 통계와 상식에 기댄 추정입니다. 페르소나는 만 19세 이상 일반 성인 합성 인구로, 소속·경력·담당 업무 정보가 없습니다."),
         ("데이터 출처", f'{DATA_SOURCE}, <a href="https://huggingface.co/datasets/nvidia/Nemotron-Personas-Korea">huggingface.co/datasets/nvidia/Nemotron-Personas-Korea</a>'),
@@ -699,11 +636,11 @@ def build_html(res: dict, notes: dict | None = None) -> str:
                     rows_html += f'<tr class="{"is-low-n" if low else ""}"><td>{lab}</td><td>{esc(s_)}</td><td>{n_}</td><td>{esc(r_)}</td></tr>'
             push(f'<table class="pr-report-table"><caption>{esc(_qno(q))}. {esc(q["text"][:70])}</caption>'
                  f"<thead><tr><th>구분</th><th>세그먼트</th><th>N</th><th>결과</th></tr></thead><tbody>{rows_html}</tbody></table>")
-    csv_b64 = raw_csv(survey, rows)
-    fname = f'kosensus_{meta.get("seed")}_{meta["n"]}.csv'
+    csv_b64, csv_n = raw_csv(survey, ans, people, seed=meta.get("seed", 0))
+    fname = f'kosensus_{meta.get("seed")}_sample{csv_n}.csv'
     push(f'<div class="doc-colophon"><p><strong>kosensus</strong> · {esc(date)} 발행 · 가상 설문 보고서</p>'
          f"<p>{DISCLAIMER}</p><p>데이터: {DATA_SOURCE}</p>"
-         f'<p class="no-print"><a download="{fname}" href="data:text/csv;base64,{csv_b64}">가상 응답 원자료 CSV 내려받기</a></p></div>', "gap")
+         f'<p class="no-print"><a download="{fname}" href="data:text/csv;base64,{csv_b64}">가상 응답 원자료 CSV 내려받기(무작위 {csv_n:,}명 발췌)</a></p></div>', "gap")
 
     # ---------- 조립 ----------
     foot = esc(f"kosensus · {title}")

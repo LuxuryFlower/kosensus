@@ -3,6 +3,7 @@
 Claude 앱에서는 이 HTML 조각을 선택 화면(위젯)으로 띄운다. 사용자가 고른 결과는
 '지역: 서울, 경기 · 성별: 여자 · …' 한 줄로 돌아오고, parse_answer 가 조건으로 바꾼다.
 각 항목은 '전체'가 기본이며, 세부 값을 하나 이상 고르면 그 값들만 적용한다.
+응답자 수는 묻지 않는다: 조건에 맞는 페르소나 전원이 응답한다(모두 '전체'면 100만 명).
 """
 from __future__ import annotations
 
@@ -83,10 +84,6 @@ def build_form(pool: PersonaPool) -> str:
             c = counts(key)
             pills += [_pill(v, _count_label(v, c.get(v, 0))) for v in sorted(c)]
         parts.append(f'<div class="elicit-pills" data-name="{name}" data-multi="{multi}">' + "".join(pills) + "</div></div>")
-    parts.append('<div class="elicit-group"><label class="elicit-question">몇 명에게 물어볼까요?</label>'
-                 '<input type="range" data-name="표본수" min="100" max="2000" step="100" value="300" style="width:100%">'
-                 '<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--text-muted)">'
-                 '<span>100명(빠른 확인)</span><span>2,000명(집단 비교)</span></div></div>')
     parts.append('</div><div class="elicit-footer"><button type="button" class="elicit-skip">전체로 진행</button>'
                  '<button type="button" class="elicit-submit">이 조건으로 진행</button></div></form>')
     return "".join(parts)
@@ -104,19 +101,18 @@ def build_text(pool: PersonaPool) -> str:
         cc = dict(pool.breakdown(idx, key))
         order = AGE_BANDS if key == "age_band" else MARITAL if key == "marital_status" else sorted(cc)
         lines.append(f"- {name}: 전체 / " + ", ".join(f"{v} {cc.get(v, 0):,}" for v in order))
-    lines.append("- 표본 수: 기본 300명 (100~2,000)")
+    lines.append("(조건에 맞는 사람 전원이 응답합니다. 모두 '전체'면 100만 명)")
     return "\n".join(lines)
 
 
-def parse_answer(text: str) -> tuple[dict, int | None]:
-    """'설문 응답자 details — 지역: 서울, 경기 · 성별: 여자 · 표본수: 500' -> (filters, n).
+def parse_answer(text: str) -> dict:
+    """'설문 응답자 details — 지역: 서울, 경기 · 성별: 여자' -> filters. 응답자는 조건 해당자 전원.
     대화로 받은 답('지역: 서울, 경기 / 연령대: 30대')도 같은 방식으로 읽는다."""
     text = text.replace("\n", " · ")
     text = re.sub(r"^.*?details\s*[—-]\s*", "", text)
     label_to = {name.replace(" ", ""): key for name, key, _ in GROUPS}
-    label_to.update({"혼인상태": "marital_status", "가구형태": "family_group", "표본수": "n", "응답자유형": "mode"})
+    label_to.update({"혼인상태": "marital_status", "가구형태": "family_group", "응답자유형": "mode"})
     filters: dict = {"mode": "general"}
-    n = None
     for part in re.split(r"\s*[·/|]\s*(?=[가-힣A-Za-z ]+\s*:)", text):
         if ":" not in part:
             continue
@@ -126,10 +122,6 @@ def parse_answer(text: str) -> tuple[dict, int | None]:
             continue
         vals = [v.strip() for v in re.split(r"[,，、]", val) if v.strip()]
         vals = [re.sub(r"\s+[\d,]+$", "", v) for v in vals]  # '서울 185,228' 처럼 인원이 붙어 와도
-        if key == "n":
-            digits = re.sub(r"\D", "", val)
-            n = int(digits) if digits else None
-            continue
         if key == "mode":
             filters["mode"] = "expert" if any("전문가" in v for v in vals) else "general"
             continue
@@ -143,4 +135,4 @@ def parse_answer(text: str) -> tuple[dict, int | None]:
                 out += hit
             picked = out
         filters[key] = picked
-    return filters, n
+    return filters

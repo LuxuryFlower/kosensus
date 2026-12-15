@@ -1,10 +1,10 @@
-"""kosensus 명령줄 도구. 파이썬 3.9 이상, 추가 설치 없음.
+"""kosensus 명령줄 도구. 파이썬 3.9 이상 + numpy.
 
   python kosensus.py selector [--text]                       # 응답자 조건 선택 화면(인원 표시)
   python kosensus.py parse-selection --text "지역: 서울 · 성별: 여자" --out filters.json
   python kosensus.py options  [--filters f.json] [--search 토목,건설]
   python kosensus.py validate --survey survey.json
-  python kosensus.py run      --survey survey.json --filters f.json --n 300 --seed 1 --out 결과폴더
+  python kosensus.py run      --survey survey.json --filters f.json --seed 1 --out 결과폴더   # 조건 해당자 전원
   python kosensus.py stats    --results 결과폴더/results.json
   python kosensus.py report   --results 결과폴더/results.json [--notes notes.json] --out report.html
 """
@@ -14,13 +14,17 @@ import argparse
 import datetime as dt
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from personas import DIMENSIONS, PersonaPool  # noqa: E402
-from simulate import validate, simulate  # noqa: E402
+from simulate import validate  # noqa: E402
+import numpy as np  # noqa: E402
 import report as rep  # noqa: E402
+from engine import PersonaArrays, select_np, simulate_all  # noqa: E402
+from stats import group_stats, stat_question  # noqa: E402
 import selector as sel  # noqa: E402
 
 VERSION = "0.1.0"
@@ -54,7 +58,7 @@ def cmd_selector(a):
 
 
 def cmd_parse_selection(a):
-    filters, n = sel.parse_answer(a.text)
+    filters = sel.parse_answer(a.text)
     if filters.get("mode") != "expert":
         errs = PersonaPool().check_filters(filters)
         if errs:
@@ -62,7 +66,9 @@ def cmd_parse_selection(a):
             sys.exit(1)
     if a.out:
         Path(a.out).write_text(json.dumps(filters, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(json.dumps({"filters": filters, "n": n}, ensure_ascii=False))
+    pool = PersonaPool()
+    n = len(select_np(pool, filters)) if filters.get("mode") != "expert" else None
+    print(json.dumps({"filters": filters, "respondents": n}, ensure_ascii=False))
 
 
 def cmd_validate(a):
@@ -73,6 +79,34 @@ def cmd_validate(a):
     print("OK: 설문 정의에 문제 없음")
 
 
+def _pool_dist(pool) -> dict:
+    """전국(100만 명) 분포. 보고서의 '응답자 대비 전국 성인' 비교용."""
+    allidx = np.arange(pool.n)
+    out = {}
+    for key in ("sex", "age_band", "region_group", "education_level", "occupation_group",
+                "family_group", "marital_status"):
+        col = np.frombuffer(pool.cols[key], dtype=np.uint16 if pool.cols[key].typecode == "H" else np.uint8)
+        cnt = np.bincount(col[allidx], minlength=len(pool.values[key]))
+        out[key] = {v: float(cnt[i]) / pool.n for i, v in enumerate(pool.values[key])}
+    return out
+
+
+def load_results(path):
+    """results.json + answers.npz -> 보고서·집계용 묶음."""
+    path = Path(path)
+    res = _load(path)
+    z = np.load(path.with_name("answers.npz"))
+    pool = PersonaPool()
+    people = PersonaArrays(pool, z["idx"])
+    quotas = (res.get("filters") or {}).get("quotas") or []
+    if quotas:
+        people.set_quotas(quotas)
+    res["people"] = people
+    res["w"] = z["w"]
+    res["answers"] = {k[2:]: z[k] for k in z.files if k.startswith("a_")}
+    return res
+
+
 def cmd_run(a):
     survey = _load(a.survey)
     filters = _load(a.filters)
@@ -80,40 +114,51 @@ def cmd_run(a):
     if errs:
         print("설문 정의 오류:\n- " + "\n- ".join(errs))
         sys.exit(1)
+    t0 = time.time()
     pool = PersonaPool()
-    people, pool_n = pool.sample(filters, a.n, a.seed)
-    idx = pool.select(filters)  # 표본 대비 모집단(조건 해당 페르소나 전체) 비교용
-    pool_dist = {}
-    for key in ("sex", "age_band", "region_group", "education_level", "occupation_group",
-                "family_group", "marital_status"):
-        pool_dist[key] = {v: k / pool_n for v, k in pool.breakdown(idx, key)}
-    rows = simulate(survey, people, a.seed)
+    idx = select_np(pool, filters)
+    pool_n = len(idx)
+    if pool_n == 0:
+        raise ValueError("조건에 맞는 페르소나가 0명입니다. 조건을 넓혀 주세요.")
+    census = not a.n or a.n >= pool_n
+    if not census:  # 개발·시험용: 일부만 뽑기
+        rng = np.random.default_rng([a.seed, 7])
+        idx = np.sort(rng.choice(idx, size=a.n, replace=False))
+    people = PersonaArrays(pool, idx)
+    quotas = filters.get("quotas") or []
+    w = people.set_quotas(quotas) if quotas else np.ones(people.n)
+    if quotas:  # 어느 할당에도 들지 않는 사람은 뺀다
+        keep = w > 0
+        idx = idx[keep]
+        people = PersonaArrays(pool, idx)
+        w = people.set_quotas(quotas)
+    answers = simulate_all(survey, people, a.seed)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
-    res = {
-        "meta": {"version": VERSION, "seed": a.seed, "n": len(people), "pool_n": pool_n,
-                 "requested_n": a.n, "quota_report": pool.quota_report or None, "pool_dist": pool_dist,
-                 "created": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
-                 "breakdown": [b for b in (a.breakdown or "").split(",") if b] or None},
-        "filters": filters, "survey": survey, "responses": rows,
-    }
-    (out / "results.json").write_text(json.dumps(res, ensure_ascii=False), encoding="utf-8")
-    note = "" if len(people) == a.n else f" (요청 {a.n}명보다 적음: 조건·할당 인원 부족)"
-    for qr in pool.quota_report:
-        flag = "" if qr["got"] == qr["want"] else "  <- 부족"
-        print(f"  할당 {qr['label']}: {qr['got']}/{qr['want']}명 (후보 {qr['pool']}명){flag}")
-    print(f"OK: {len(people)}명 가상 응답 생성{note}, 조건 해당 {pool_n:,}명 -> {out / 'results.json'}")
+    np.savez_compressed(out / "answers.npz", idx=idx.astype(np.int32), w=w,
+                        **{"a_" + k: v for k, v in answers.items()})
+    meta = {"version": VERSION, "seed": a.seed, "n": int(people.n), "pool_n": int(pool_n), "census": census,
+            "pool_dist": _pool_dist(pool), "created": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "breakdown": [b for b in (a.breakdown or "").split(",") if b] or None}
+    (out / "results.json").write_text(json.dumps({"meta": meta, "filters": filters, "survey": survey},
+                                                 ensure_ascii=False), encoding="utf-8")
+    for qi, qt in enumerate(quotas):
+        print(f"  할당 {qt.get('label')}: {int((people.codes['quota'] == qi).sum()):,}명, 목표 비율 {float(qt['share']) * 100:.0f}% (가중치로 맞춤)")
+    kind = "전원(전수)" if census else f"{pool_n:,}명 중 무작위"
+    print(f"OK: {people.n:,}명 가상 응답 생성 [{kind}], {time.time() - t0:.1f}초 -> {out / 'results.json'}")
 
 
 def cmd_stats(a):
     """Claude 가 해석 메모를 쓰기 위한 요약(문항별 핵심 수치, 집단 차이)."""
-    res = _load(a.results)
-    survey, rows = res["survey"], res["responses"]
+    res = load_results(a.results)
+    survey, ans, w, people = res["survey"], res["answers"], res["w"], res["people"]
     filt = res.get("filters", {})
     attrs = res["meta"].get("breakdown") or rep.default_breakdown(filt)
-    out = {"n": res["meta"]["n"], "pool_n": res["meta"]["pool_n"], "questions": []}
+    out = {"n": res["meta"]["n"], "census": res["meta"].get("census", True), "questions": []}
+    all_st = {}
     for q in survey["questions"]:
-        st = rep.stat_question(q, rows)
+        st = stat_question(q, ans, w, people=people)
+        all_st[q["id"]] = st
         item = {"id": q["id"], "no": q.get("number"), "type": q["type"], "asked": st["asked"],
                 "answered": st["answered"]}
         if q["type"] == "likert" and st["n"]:
@@ -125,23 +170,44 @@ def cmd_stats(a):
         elif q["type"] == "numeric" and st["n"]:
             item.update(mean=round(st["mean"], 2), median=st["median"])
         elif q["type"] == "open":
-            item["themes"] = {v["label"]: v["count"] for v in st["themes"].values()}
+            item["themes"] = {v["label"]: round(v["count"] / st["wn"], 3) if st["wn"] else 0 for v in st["themes"].values()}
         gaps = {}
         for attr in attrs:
-            gs = [g for g in rep.group_stats(q, rows, attr) if g.get("answered", 0) >= 10]
+            gs = [g for g in group_stats(q, ans, w, people, attr) if g.get("answered", 0) >= 10]
             if q["type"] == "likert":
                 ms = {str(g["group"]): round(g["mean"], 2) for g in gs if g.get("mean") is not None}
                 if len(ms) >= 2 and max(ms.values()) - min(ms.values()) >= 0.3:
                     gaps[attr] = ms
+            elif q["type"] in ("single", "multi") and len(gs) >= 2 and rep.is_notable_gap(q, rep.group_gap(q, gs)):
+                lab = {int(o["code"]): o["label"] for o in q["options"]}
+                gaps[attr] = {str(g["group"]): {lab[c]: round(v["p"], 3) for c, v in g["props"].items()} for g in gs}
         if gaps:
             item["group_gaps"] = gaps
         out["questions"].append(item)
-    out["checks"] = rep.pretest_checks(survey, {q["id"]: rep.stat_question(q, rows) for q in survey["questions"]})
+    out["checks"] = rep.pretest_checks(survey, all_st, res["meta"]["n"])
     print(json.dumps(out, ensure_ascii=False, indent=1))
 
 
+def cmd_export_csv(a):
+    """응답자 전원의 원자료 CSV(gzip). 100만 명이면 수십 MB."""
+    import csv
+    import gzip
+    res = load_results(a.results)
+    survey, ans, people = res["survey"], res["answers"], res["people"]
+    pcols = ["sex", "age", "age_band", "province", "region_group", "occupation_group",
+             "occupation", "education_level", "marital_status", "family_group"]
+    with gzip.open(a.out, "wt", encoding="utf-8-sig", newline="") as f:
+        wr = csv.writer(f)
+        wr.writerow(["pid", "weight"] + pcols + [q.get("number", q["id"]) for q in survey["questions"]])
+        for r in range(people.n):
+            line = [int(people.idx[r]), round(float(res["w"][r]), 4)] + [people.get(c, r) for c in pcols]
+            line += [rep.cell_text(q, ans[q["id"]][r], ans, r) for q in survey["questions"]]
+            wr.writerow(line)
+    print(f"OK: {people.n:,}명 -> {a.out}")
+
+
 def cmd_report(a):
-    res = _load(a.results)
+    res = load_results(a.results)
     notes = _load(a.notes) if a.notes else None
     html = rep.build_html(res, notes)
     Path(a.out).write_text(html, encoding="utf-8")
@@ -169,7 +235,7 @@ def main(argv=None):
     s = sub.add_parser("run", help="가상 응답 생성")
     s.add_argument("--survey", required=True)
     s.add_argument("--filters")
-    s.add_argument("--n", type=int, default=300)
+    s.add_argument("--n", type=int, default=None, help="생략하면 조건 해당자 전원(권장). 숫자를 주면 그만큼만 무작위로")
     s.add_argument("--seed", type=int, default=1)
     s.add_argument("--breakdown", help="집단 비교 기준(쉼표). 예: sex,age_band")
     s.add_argument("--out", required=True)
@@ -177,6 +243,10 @@ def main(argv=None):
     s = sub.add_parser("stats", help="해석용 요약 수치")
     s.add_argument("--results", required=True)
     s.set_defaults(fn=cmd_stats)
+    s = sub.add_parser("export-csv", help="응답자 전원 원자료 CSV(gzip)")
+    s.add_argument("--results", required=True)
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_export_csv)
     s = sub.add_parser("report", help="HTML 보고서")
     s.add_argument("--results", required=True)
     s.add_argument("--notes")

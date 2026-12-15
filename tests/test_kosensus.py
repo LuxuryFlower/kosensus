@@ -10,11 +10,21 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "kosensus" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 
+import numpy as np  # noqa: E402
+
 from personas import PersonaPool  # noqa: E402
-from simulate import SKIP, simulate, validate  # noqa: E402
-import report  # noqa: E402
+from simulate import validate  # noqa: E402
+from engine import SKIP, PersonaArrays, select_np, simulate_all  # noqa: E402
+from stats import stat_question  # noqa: E402
 
 POOL = PersonaPool()
+
+
+def run(survey, filters=None, seed=1, quotas=None):
+    idx = select_np(POOL, filters or {})
+    people = PersonaArrays(POOL, idx)
+    w = people.set_quotas(quotas) if quotas else np.ones(people.n)
+    return simulate_all(survey, people, seed), w, people
 AGREE = {"min": 1, "max": 5, "labels": {"1": "전혀", "5": "매우"}}
 
 
@@ -50,37 +60,39 @@ class PoolTest(unittest.TestCase):
             self.assertNotIn("전직", p["occupation"])
             self.assertTrue(30 <= p["age"] <= 39)
 
-    def test_sample_deterministic(self):
-        a, _ = POOL.sample({"sex": ["남자"]}, 50, 7)
-        b, _ = POOL.sample({"sex": ["남자"]}, 50, 7)
-        c, _ = POOL.sample({"sex": ["남자"]}, 50, 8)
-        self.assertEqual([p["pid"] for p in a], [p["pid"] for p in b])
-        self.assertNotEqual([p["pid"] for p in a], [p["pid"] for p in c])
+    def test_select_np_matches_python(self):
+        f = {"sex": ["여자"], "age_band": ["30대", "40대"], "occupation_keywords": ["행정"], "occupation_exclude": ["전직"]}
+        self.assertEqual(list(select_np(POOL, f)), POOL.select(f))
 
-    def test_quota(self):
-        f = {"mode": "expert", "occupation_keywords": ["토목", "행정"],
-             "quotas": [{"label": "A", "share": 0.3, "occupation_keywords": ["토목"]},
-                        {"label": "B", "share": 0.7, "occupation_keywords": ["행정"]}]}
-        people, _ = POOL.sample(f, 100, 1)
-        self.assertEqual(sum(p["quota"] == "A" for p in people), 30)
-        self.assertEqual(sum(p["quota"] == "B" for p in people), 70)
+    def test_all_means_one_million(self):
+        self.assertEqual(len(select_np(POOL, {"mode": "general"})), 1_000_000)
+
+    def test_quota_weights(self):
+        f = {"mode": "expert", "occupation_keywords": ["토목", "행정"]}
+        q = [{"label": "A", "share": 0.3, "occupation_keywords": ["토목"]},
+             {"label": "B", "share": 0.7, "occupation_keywords": ["행정"]}]
+        people = PersonaArrays(POOL, select_np(POOL, f))
+        w = people.set_quotas(q)
+        lab = people.codes["quota"]
+        self.assertAlmostEqual(w[lab == 0].sum() / w.sum(), 0.3, places=6)
+        self.assertAlmostEqual(w[lab == 1].sum() / w.sum(), 0.7, places=6)
 
 
 class SelectorTest(unittest.TestCase):
     def test_form_has_all_groups_with_default_all(self):
         import selector
         form = selector.build_form(POOL)
-        for name in ("응답자유형", "지역", "성별", "혼인상태", "연령대", "학력", "직업군", "가구형태", "표본수"):
+        for name in ("응답자유형", "지역", "성별", "혼인상태", "연령대", "학력", "직업군", "가구형태"):
             self.assertIn(f'data-name="{name}"', form)
+        self.assertNotIn("표본수", form)
         self.assertGreaterEqual(form.count('data-value="전체" aria-pressed="true"'), 7)
         self.assertIn("전남광주", form)
         self.assertNotIn("<script", form)
 
     def test_parse(self):
         import selector
-        f, n = selector.parse_answer("설문 응답자 details — 응답자유형: 전문가 · 지역: 서울, 전남광주 · 성별: 전체 · "
-                                     "연령대: 전체, 30대 · 직업군: IT/데이터/정보통신, 사무/행정/회계/기획 · 표본수: 500")
-        self.assertEqual(n, 500)
+        f = selector.parse_answer("설문 응답자 details — 응답자유형: 전문가 · 지역: 서울, 전남광주 · 성별: 전체 · "
+                                  "연령대: 전체, 30대 · 직업군: IT/데이터/정보통신, 사무/행정/회계/기획")
         self.assertEqual(f["mode"], "expert")
         self.assertEqual(f["province"], ["서울", "전남", "광주"])
         self.assertNotIn("sex", f)
@@ -90,13 +102,13 @@ class SelectorTest(unittest.TestCase):
 
     def test_parse_all_defaults(self):
         import selector
-        f, n = selector.parse_answer("지역: 전국 전체 · 성별: 전체 · 표본수: 300")
+        f = selector.parse_answer("지역: 전국 전체 · 성별: 전체 · 혼인상태: 전체")
         self.assertEqual(f, {"mode": "general"})
-        self.assertEqual(n, 300)
+        self.assertEqual(len(select_np(POOL, f)), 1_000_000)
 
 
 class SimTest(unittest.TestCase):
-    people = POOL.sample({}, 400, 3)[0]
+    F = {"province": ["세종"]}  # 시험은 작은 지역 전원(약 7천 명)으로
 
     def test_validate_catches(self):
         s = survey([{"id": "Q1", "section": "S", "type": "single", "text": "x",
@@ -113,10 +125,10 @@ class SimTest(unittest.TestCase):
     def test_likert_mean_and_dk(self):
         s = survey([{"id": "Q1", "section": "S", "type": "likert", "text": "x", "scale": AGREE,
                      "dk": {"code": 9, "label": "모름"}, "rubric": {"mean": 3.9, "sd": 0.8, "dk_rate": 0.1}}])
-        rows = simulate(s, self.people, 1)
-        st = report.stat_question(s["questions"][0], rows)
-        self.assertAlmostEqual(st["mean"], 3.9, delta=0.15)
-        self.assertAlmostEqual(st["dk_rate"], 0.1, delta=0.04)
+        ans, w, _ = run(s, self.F)
+        st = stat_question(s["questions"][0], ans, w)
+        self.assertAlmostEqual(st["mean"], 3.9, delta=0.05)
+        self.assertAlmostEqual(st["dk_rate"], 0.1, delta=0.02)
 
     def test_skip_exclusive_max(self):
         s = survey([
@@ -127,35 +139,51 @@ class SimTest(unittest.TestCase):
              "max_select": 2, "exclusive": [4],
              "options": [{"code": c, "label": str(c)} for c in (1, 2, 3, 4)],
              "rubric": {"select_rates": {"1": 0.8, "2": 0.8, "3": 0.8, "4": 0.2}}}])
-        rows = simulate(s, self.people, 1)
-        for r in rows:
-            a1, a2 = r["answers"]["Q1"], r["answers"]["Q2"]
-            if a1 == 2:
-                self.assertEqual(a2, SKIP)
-            else:
-                self.assertTrue(1 <= len(a2) <= 2)
-                if 4 in a2:
-                    self.assertEqual(a2, [4])
+        ans, w, _ = run(s, self.F)
+        a1, a2 = ans["Q1"], ans["Q2"]
+        self.assertTrue(np.all(a2[a1 == 2] == SKIP))
+        b = a2[a1 == 1]
+        cnt = sum(((b >> k) & 1) for k in range(4))
+        self.assertTrue(np.all((cnt >= 1) & (cnt <= 2)))
+        has4 = ((b >> 3) & 1) == 1
+        self.assertTrue(np.all(b[has4] == 8))  # 배타 보기는 혼자
 
     def test_answer_driver_and_latent(self):
         s = survey([
             {"id": "Q1", "section": "S", "type": "likert", "text": "x", "scale": AGREE,
              "rubric": {"mean": 3, "sd": 0.5, "latent": [{"factor": "F", "loading": 1.0}]}},
             {"id": "Q2", "section": "S", "type": "likert", "text": "y", "scale": AGREE,
-             "rubric": {"mean": 3, "sd": 0.5, "latent": [{"factor": "F", "loading": 1.0}]}}],
+             "rubric": {"mean": 3, "sd": 0.5, "latent": [{"factor": "F", "loading": 1.0}]}},
+            {"id": "Q3", "section": "S", "type": "single", "text": "z",
+             "options": [{"code": 1, "label": "a"}, {"code": 2, "label": "b"}],
+             "rubric": {"base_logits": {"1": 0, "2": 0},
+                        "answer_drivers": [{"question": "Q1", "option_weights": {"5": {"1": 5}}}]}}],
             latent=[{"id": "F", "label": "f"}])
-        rows = simulate(s, self.people, 1)
-        xs = [r["answers"]["Q1"] for r in rows]
-        ys = [r["answers"]["Q2"] for r in rows]
-        mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
-        cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
-        vx = sum((x - mx) ** 2 for x in xs)
-        vy = sum((y - my) ** 2 for y in ys)
-        self.assertGreater(cov / (vx * vy) ** 0.5, 0.4)  # 공통 요인으로 상관이 생긴다
+        ans, w, _ = run(s, self.F)
+        self.assertGreater(np.corrcoef(ans["Q1"], ans["Q2"])[0, 1], 0.4)  # 공통 요인으로 상관
+        self.assertGreater((ans["Q3"][ans["Q1"] == 5] == 1).mean(), 0.95)  # 앞 문항 연관
+
+    def test_open_and_numeric(self):
+        s = survey([
+            {"id": "Q1", "section": "S", "type": "numeric", "text": "n",
+             "rubric": {"center": 10, "spread": 2, "min": 0, "round": 1, "nonresponse_rate": 0.1}},
+            {"id": "Q2", "section": "S", "type": "open", "text": "o",
+             "rubric": {"response_rate": 0.3, "themes": [{"id": "T1", "label": "a", "weight": 3, "examples": ["가", "나"]},
+                                                          {"id": "T2", "label": "b", "weight": 1, "examples": ["다"]}]}}])
+        ans, w, people = run(s, self.F)
+        st = stat_question(s["questions"][0], ans, w)
+        self.assertAlmostEqual(st["median"], 10, delta=0.5)
+        self.assertAlmostEqual(st["nonresponse"] / st["asked"], 0.1, delta=0.02)
+        st2 = stat_question(s["questions"][1], ans, w, people=people)
+        self.assertAlmostEqual(st2["answered"] / st2["asked"], 0.3, delta=0.03)
+        self.assertGreater(st2["themes"]["T1"]["count"], st2["themes"]["T2"]["count"])
+        self.assertTrue(st2["themes"]["T1"]["examples"])
 
     def test_deterministic(self):
         s = survey([{"id": "Q1", "section": "S", "type": "likert", "text": "x", "scale": AGREE, "rubric": {"mean": 3}}])
-        self.assertEqual(simulate(s, self.people, 5), simulate(s, self.people, 5))
+        a1, _, _ = run(s, self.F, seed=5)
+        a2, _, _ = run(s, self.F, seed=5)
+        self.assertTrue(np.array_equal(a1["Q1"], a2["Q1"]))
 
 
 class CliTest(unittest.TestCase):
@@ -166,7 +194,7 @@ class CliTest(unittest.TestCase):
             subprocess.run(cli + ["validate", "--survey", str(ex / "ai_service_survey.json")], check=True,
                            capture_output=True)
             subprocess.run(cli + ["run", "--survey", str(ex / "ai_service_survey.json"),
-                                  "--filters", str(ex / "filters_general.json"), "--n", "200", "--seed", "1",
+                                  "--filters", str(ex / "filters_seoul.json"), "--seed", "1",
                                   "--out", d], check=True, capture_output=True)
             out = Path(d) / "r.html"
             subprocess.run(cli + ["report", "--results", str(Path(d) / "results.json"),
@@ -178,7 +206,8 @@ class CliTest(unittest.TestCase):
             self.assertIn("data:text/csv;base64,", html)
             for head in ("01 / 조사 개요", "02 / 전반적인 조사결과 요약", "03 / 세부 조사 결과", "04 / 참고자료"):
                 self.assertIn(head, html)
-            self.assertIn("[Base: 전체 응답자, N=200", html)
+            self.assertIn("[Base: 전체 응답자, N=185,228", html)
+            self.assertIn("조건에 맞는 페르소나 전원", html)
             self.assertIn("분기 해당자(문1 ①②③ 응답자)", html)
 
 
