@@ -12,7 +12,7 @@ sys.path.insert(0, str(SCRIPTS))
 import numpy as np  # noqa: E402
 
 from personas import PersonaPool  # noqa: E402
-from simulate import validate  # noqa: E402
+from simulate import lint, validate  # noqa: E402
 from engine import SKIP, PersonaArrays, select_np, simulate_all  # noqa: E402
 from stats import stat_question  # noqa: E402
 
@@ -183,6 +183,68 @@ class SimTest(unittest.TestCase):
         a1, _, _ = run(s, self.F, seed=5)
         a2, _, _ = run(s, self.F, seed=5)
         self.assertTrue(np.array_equal(a1["Q1"], a2["Q1"]))
+
+
+class TargetTest(unittest.TestCase):
+    """rubric.target: 전체 비율을 정확히 맞추고, drivers 는 집단 차이만 만든다."""
+
+    def test_likert_target_and_direction(self):
+        q = {"id": "Q1", "type": "likert", "text": "t", "section": "S", "scale": AGREE,
+             "rubric": {"target": {"1": 0.87, "2": 0.10, "3": 0.02, "4": 0.01, "5": 0.0}, "sd": 0.9,
+                        "drivers": [{"attribute": "age_band", "weights": {"70대 이상": 0.8, "20대": -0.3}},
+                                    {"attribute": "sex", "weights": {"여자": 0.1}}]}}
+        s = survey([q])
+        self.assertEqual(validate(s), [])
+        self.assertEqual(lint(s), [])
+        ans, w, people = run(s, {"province": ["세종"]})
+        a = ans["Q1"]
+        self.assertAlmostEqual(float((a == 1).mean()), 0.87, delta=0.005)
+        self.assertEqual(int((a == 5).sum()), 0)
+        ac, av = people.attr("age_band")
+        old, young = a[ac == av.index("70대 이상")], a[ac == av.index("20대")]
+        self.assertGreater(old.mean(), young.mean())
+
+    def test_single_target(self):
+        q = {"id": "Q1", "type": "single", "text": "t", "section": "S",
+             "options": [{"code": 1, "label": "a"}, {"code": 2, "label": "b"}, {"code": 3, "label": "c"}],
+             "rubric": {"target": {"1": 0.6, "2": 0.3, "3": 0.1},
+                        "drivers": [{"attribute": "sex", "option_weights": {"여자": {"2": 0.8}}}],
+                        "no_group_diff": {"age_band": "근거"}}}
+        s = survey([q])
+        self.assertEqual(validate(s), [])
+        self.assertEqual(lint(s), [])
+        ans, w, people = run(s, {"province": ["세종"]})
+        a = ans["Q1"]
+        for c, p in ((1, 0.6), (2, 0.3), (3, 0.1)):
+            self.assertAlmostEqual(float((a == c).mean()), p, delta=0.012)
+        sc, sv = people.attr("sex")
+        self.assertGreater((a[sc == sv.index("여자")] == 2).mean(), (a[sc == sv.index("남자")] == 2).mean())
+
+    def test_target_errors_and_lint(self):
+        q = {"id": "Q1", "type": "likert", "text": "t", "section": "S", "scale": AGREE,
+             "rubric": {"target": {"1": 0.5, "2": 0.2, "9": 0.1}}}
+        errs = validate(survey([q]))
+        self.assertTrue(any("없는 보기" in e for e in errs) and any("합이 1" in e for e in errs))
+        q2 = {"id": "Q2", "type": "single", "text": "t", "section": "S",
+              "options": [{"code": 1, "label": "a"}, {"code": 2, "label": "b"}],
+              "rubric": {"target": {"1": 0.5, "2": 0.5}, "drivers": [{"attribute": "sex", "weights": {"여자": 0.3}}]}}
+        w = lint(survey([q2]))
+        self.assertTrue(any("option_weights" in x for x in w))
+        self.assertTrue(any("집단 차이 미기재" in x for x in w))
+
+
+class PriorsTest(unittest.TestCase):
+    def test_search_and_report(self):
+        import priors
+        P = priors.Priors()
+        self.assertGreater(len(P.items), 1000)
+        hits = P.search("정부를 얼마나 신뢰하십니까", ["매우 신뢰", "다소 신뢰", "별로 신뢰 안함", "전혀 신뢰 안함"], 3)
+        self.assertTrue(hits)
+        q = {"id": "Q1", "type": "likert", "text": "환경보호를 위해 재활용을 얼마나 자주 하십니까", "section": "S",
+             "scale": {"min": 1, "max": 4, "labels": {"1": "항상", "4": "전혀"}}, "rubric": {}}
+        out = priors.report(survey([q]), k=2)
+        self.assertIn("[Q1]", out)
+        self.assertIn("한국종합사회조사", out)
 
 
 class CliTest(unittest.TestCase):

@@ -14,6 +14,49 @@ def _codes(q: dict) -> list[str]:
     return [str(o["code"]) for o in q.get("options", [])]
 
 
+def _check_target(where: str, t, codes: list[str]) -> list[str]:
+    if not isinstance(t, dict):
+        return [f"{where} rubric.target 은 {{보기 번호: 비율}}"]
+    errs = []
+    bad = [c for c in t if c not in codes]
+    if bad:
+        errs.append(f"{where} rubric.target 에 없는 보기 번호: {bad}")
+    try:
+        tot = sum(float(v) for v in t.values())
+        if abs(tot - 1.0) > 0.02:
+            errs.append(f"{where} rubric.target 합이 1 이 아님({tot:.3f})")
+    except (TypeError, ValueError):
+        errs.append(f"{where} rubric.target 값은 숫자")
+    return errs
+
+
+GROUP_ATTRS = ("sex", "age_band")
+
+
+def lint(survey: dict) -> list[str]:
+    """오류는 아니지만 정확도를 떨어뜨리는 것. validate 가 함께 보여 준다.
+
+    성별·연령 차이를 아예 적지 않으면 집단 비교가 0 이 된다(실측과 비교했을 때 방향 오답의 주원인).
+    차이가 없다고 판단했으면 rubric.no_group_diff = {"sex": "근거"} 처럼 근거를 적는다.
+    """
+    out = []
+    for q in survey.get("questions") or []:
+        if q.get("type") not in ("likert", "single"):
+            continue
+        r = q.get("rubric") or {}
+        if q.get("type") == "single":
+            bad = [d.get("attribute") for d in r.get("drivers", []) if "weights" in d and "option_weights" not in d]
+            if bad:
+                out.append(f"[{q.get('id')}] single 문항의 drivers 는 option_weights 로 써야 효과가 있음(weights 는 무시됨): {', '.join(map(str, bad))}")
+            r = dict(r, drivers=[d for d in r.get("drivers", []) if "option_weights" in d])
+        have = {d.get("attribute") for d in r.get("drivers", [])}
+        nd = r.get("no_group_diff") or {}
+        miss = [a for a in GROUP_ATTRS if a not in have and a not in nd]
+        if miss:
+            out.append(f"[{q.get('id')}] 집단 차이 미기재: {', '.join(miss)} (drivers 를 쓰거나 no_group_diff 에 근거)")
+    return out
+
+
 # ---------------- 검사 ----------------
 def validate(survey: dict) -> list[str]:
     errs = []
@@ -57,13 +100,18 @@ def validate(survey: dict) -> list[str]:
             sc = q.get("scale") or {}
             if not ("min" in sc and "max" in sc):
                 errs.append(f"{where} scale.min/max 필요")
-            if "mean" not in r:
-                errs.append(f"{where} rubric.mean 필요")
+            if "mean" not in r and not r.get("target"):
+                errs.append(f"{where} rubric.mean 또는 rubric.target 필요")
+            if r.get("target") and sc:
+                errs += _check_target(where, r["target"], [str(v) for v in range(int(sc["min"]), int(sc["max"]) + 1)])
         elif t in ("single", "multi"):
             codes = _codes(q)
             if len(codes) < 2:
                 errs.append(f"{where} options 가 2개 이상 필요")
             key = "base_logits" if t == "single" else "select_rates"
+            if t == "single" and r.get("target"):
+                errs += _check_target(where, r["target"], codes)
+                key = "target"
             got = r.get(key) or {}
             miss = [c for c in codes if c not in got]
             extra = [c for c in got if c not in codes]

@@ -1,0 +1,118 @@
+"""실측 근거 찾기: 새 문항과 비슷한 실제 설문 문항(KGSS·통계청 사회조사)의 성별·연령별 응답.
+
+Claude 가 응답 규칙(특히 성별·연령 차이의 방향과 크기)을 정할 때 고정관념 대신 실측을 보게 한다.
+외부 호출 없음. 글자 2~3그램 TF-IDF 유사도로만 찾는다.
+"""
+from __future__ import annotations
+
+import json
+import lzma
+import math
+import re
+from pathlib import Path
+
+DEFAULT = Path(__file__).resolve().parents[1] / "data" / "priors_kr.json.xz"
+SEX_W = {"남자": 0.4956, "여자": 0.5044}
+AGES = ["20대", "30대", "40대", "50대", "60대", "70대 이상"]
+
+
+def _grams(text: str) -> list[str]:
+    s = re.sub(r"\s+", "", str(text))
+    s = re.sub(r"[()\[\]:：,.·\-~?!\"'“”‘’]", "", s)
+    return [s[i:i + 2] for i in range(len(s) - 1)] + [s[i:i + 3] for i in range(len(s) - 2)]
+
+
+def ngram_vec(text: str, idf: dict | None = None) -> dict:
+    v: dict = {}
+    for g in _grams(text):
+        v[g] = v.get(g, 0.0) + 1.0
+    if idf is not None:
+        v = {g: c * idf.get(g, 1.0) for g, c in v.items()}
+    return v
+
+
+def cosine(a: dict, b: dict) -> float:
+    if not a or not b:
+        return 0.0
+    if len(a) > len(b):
+        a, b = b, a
+    dot = sum(x * b.get(g, 0.0) for g, x in a.items())
+    na = math.sqrt(sum(x * x for x in a.values()))
+    nb = math.sqrt(sum(x * x for x in b.values()))
+    return dot / (na * nb) if na and nb else 0.0
+
+
+class Priors:
+    def __init__(self, path: str | Path | None = None):
+        p = Path(path) if path else DEFAULT
+        self.data = json.loads(lzma.decompress(p.read_bytes()).decode("utf-8"))
+        self.items = self.data["items"]
+        docs = [ngram_vec(it["t"] + " " + " ".join(it["o"])) for it in self.items]
+        df: dict = {}
+        for d in docs:
+            for g in d:
+                df[g] = df.get(g, 0) + 1
+        n = len(docs)
+        self.idf = {g: math.log((n + 1) / (c + 1)) + 1.0 for g, c in df.items()}
+        self.vecs = [{g: c * self.idf[g] for g, c in d.items()} for d in docs]
+
+    def search(self, text: str, options=None, k: int = 5, min_sim: float = 0.08) -> list[tuple[float, dict]]:
+        q = ngram_vec(text + " " + " ".join(options or []), self.idf)
+        scored = sorted(((cosine(q, v), it) for v, it in zip(self.vecs, self.items)), key=lambda x: -x[0])
+        return [(s, it) for s, it in scored[:k] if s >= min_sim]
+
+
+def overall(it: dict) -> list[float]:
+    sex = it["sex"]
+    keys = [k for k in SEX_W if k in sex] or list(sex)
+    w = [SEX_W.get(k, 1.0) for k in keys]
+    k0 = len(sex[keys[0]])
+    out = [sum(sex[key][i] * wi for key, wi in zip(keys, w)) / sum(w) for i in range(k0)]
+    return out
+
+
+def pos(d: list[float]) -> float:
+    """보기 위치 평균, 0 = 첫 보기, 1 = 마지막 보기."""
+    k = len(d)
+    if k < 2:
+        return 0.0
+    s = sum(d) or 1.0
+    return sum(i * x for i, x in enumerate(d)) / s / (k - 1)
+
+
+def describe(it: dict) -> str:
+    pct = lambda d: "/".join(f"{round(x * 100)}" for x in d)  # noqa: E731
+    lines = [f"  - [{it['src']} {it['y']}] {it['t']}",
+             f"    보기: {' | '.join(it['o'])}",
+             f"    전체 %: {pct(overall(it))}"]
+    sex, age = it["sex"], it["age"]
+    if it["ord"]:
+        s = " ".join(f"{g} {pos(d):.2f}" for g, d in sex.items())
+        a = " ".join(f"{'60세 이상' if g == '60대' and '70대 이상' not in age and it['src'] != 'KGSS' else g} {pos(d):.2f}"
+                     for g, d in age.items())
+        lines.append(f"    평균 위치(0='{it['o'][0]}' 쪽, 1='{it['o'][-1]}' 쪽): {s} | {a}")
+    else:
+        lines.append("    성별 %: " + "; ".join(f"{g} {pct(d)}" for g, d in sex.items()))
+        if age:
+            ks = list(age)
+            lines.append(f"    연령 %: {ks[0]} {pct(age[ks[0]])}; {ks[-1]} {pct(age[ks[-1]])}")
+    return "\n".join(lines)
+
+
+def report(survey: dict, path=None, k: int = 5) -> str:
+    P = Priors(path)
+    out = ["실측 근거(비슷한 실제 설문 문항). 성별·연령 차이의 방향과 크기를 정할 때 참고한다.",
+           "출처: " + "; ".join(P.data["citation"].values()), ""]
+    for q in survey["questions"]:
+        if q.get("type") not in ("likert", "single", "multi"):
+            continue
+        opts = [str(x) for x in (q.get("scale", {}).get("labels", {}) or {}).values()] or \
+               [o["label"] for o in q.get("options", [])]
+        hits = P.search(q.get("text", ""), opts, k)
+        out.append(f"[{q['id']}] {q.get('text', '')}")
+        if not hits:
+            out.append("  (비슷한 실측 문항 없음: 일반 지식으로 정하고 basis 에 그렇게 적는다)")
+        for s, it in hits:
+            out.append(describe(it) + f"\n    유사도 {s:.2f}")
+        out.append("")
+    return "\n".join(out)

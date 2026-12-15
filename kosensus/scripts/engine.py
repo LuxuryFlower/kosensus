@@ -223,8 +223,28 @@ def _latent_opts(latent_spec, z, codes, n) -> np.ndarray:
     return out
 
 
-def simulate_all(survey: dict, people: PersonaArrays, seed: int) -> dict:
-    """{문항 id: 응답 배열} (+ 주관식은 '<id>__ex' 예시 번호)."""
+def _wquantile(x: np.ndarray, w: np.ndarray, qs) -> np.ndarray:
+    o = np.argsort(x, kind="stable")
+    cw = np.cumsum(w[o])
+    cw = cw / cw[-1]
+    return x[o][np.minimum(np.searchsorted(cw, qs, side="left"), len(x) - 1)]
+
+
+def _target(r: dict, codes: list[str]):
+    t = r.get("target")
+    if not t:
+        return None
+    p = np.array([max(float(t.get(c, 0.0)), 0.0) for c in codes])
+    return p / p.sum() if p.sum() > 0 else None
+
+
+def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray | None = None) -> dict:
+    """{문항 id: 응답 배열} (+ 주관식은 '<id>__ex' 예시 번호).
+
+    rubric.target(보기별 비율)이 있으면 전체 응답 비율을 그 값에 맞추고,
+    drivers·latent 는 누가 어느 쪽으로 답하는지(집단 차이)만 정한다.
+    """
+    w = np.ones(people.n) if w is None else np.asarray(w, dtype=np.float64)
     errs = validate(survey)
     if errs:
         raise ValueError("설문 정의 오류:\n- " + "\n- ".join(errs))
@@ -244,21 +264,42 @@ def simulate_all(survey: dict, people: PersonaArrays, seed: int) -> dict:
         if t == "likert":
             sc = q["scale"]
             lo, hi = int(sc["min"]), int(sc["max"])
-            x = float(r["mean"]) + _attr_add(r.get("drivers"), people) + A.add(r.get("answer_drivers"), "weights", n)
+            x = float(r.get("mean", (lo + hi) / 2)) + _attr_add(r.get("drivers"), people) + A.add(r.get("answer_drivers"), "weights", n)
             for l in r.get("latent", []):
                 x += float(l.get("loading", 0.0)) * z.get(l["factor"], 0.0)
             x += rng.standard_normal(n) * float(r.get("sd", 0.9))
             ans = np.clip(np.rint(x), lo, hi).astype(np.int64)
+            tp = _target(r, [str(v) for v in range(lo, hi + 1)])
+            if tp is not None:
+                live = asked & ~na & (w > 0)
+                if live.any():
+                    cq = np.cumsum(tp)[:-1]
+                    cuts = _wquantile(x[live], w[live], cq)
+                    cuts[cq >= 1 - 1e-9] = np.inf  # 비율 0 인 끝 보기는 아무도 고르지 않게
+                    ans = (lo + np.searchsorted(cuts, x, side="right")).astype(np.int64)
             if q.get("dk"):
                 p = _sigmoid(_logit(r.get("dk_rate", 0.05)) + _attr_add(r.get("dk_drivers"), people)
                              + A.add(r.get("dk_answer_drivers"), "weights", n))
                 ans[rng.random(n) < p] = int(q["dk"]["code"])
         elif t == "single":
             codes = [str(o["code"]) for o in q["options"]]
-            L = np.array([float(r["base_logits"].get(c, 0.0)) for c in codes])[None, :] \
+            L = np.array([float((r.get("base_logits") or {}).get(c, 0.0)) for c in codes])[None, :] \
                 + _opt_attr_adds(r.get("drivers"), people, codes) \
                 + A.option_adds(r.get("answer_drivers"), codes, n) \
                 + _latent_opts(r.get("latent"), z, codes, n)
+            tp = _target(r, codes)
+            if tp is not None:
+                live = asked & ~na & (w > 0)
+                if live.any():
+                    wl = w[live] / w[live].sum()
+                    for _ in range(40):
+                        Pm = np.exp(L - L.max(axis=1, keepdims=True))
+                        Pm /= Pm.sum(axis=1, keepdims=True)
+                        cur = (Pm[live] * wl[:, None]).sum(axis=0)
+                        adj = np.log(np.clip(tp, 1e-6, 1.0) / np.clip(cur, 1e-9, 1.0))
+                        L = L + adj[None, :]
+                        if np.abs(cur - tp).max() < 2e-4:
+                            break
             pick = np.argmax(L + _gumbel(rng, L.shape), axis=1)
             ans = np.array([int(c) for c in codes], dtype=np.int64)[pick]
         elif t == "multi":

@@ -4,6 +4,8 @@
   python kosensus.py parse-selection --text "지역: 서울 · 성별: 여자" --out filters.json
   python kosensus.py options  [--filters f.json] [--search 토목,건설]
   python kosensus.py validate --survey survey.json
+  python kosensus.py priors   --survey survey.json [--k 5]          # 비슷한 실제 설문(KGSS·통계청)의 성별·연령별 응답
+  python kosensus.py check    --survey survey.json [--filters f.json]   # 10만 명으로 빠르게: 의도한 비율·집단 차이 확인
   python kosensus.py run      --survey survey.json --filters f.json --seed 1 --out 결과폴더   # 조건 해당자 전원
   python kosensus.py stats    --results 결과폴더/results.json
   python kosensus.py report   --results 결과폴더/results.json [--notes notes.json] --out report.html
@@ -20,14 +22,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from personas import DIMENSIONS, PersonaPool  # noqa: E402
-from simulate import validate  # noqa: E402
+from simulate import lint, validate  # noqa: E402
 import numpy as np  # noqa: E402
 import report as rep  # noqa: E402
 from engine import PersonaArrays, select_np, simulate_all  # noqa: E402
 from stats import group_stats, stat_question  # noqa: E402
 import selector as sel  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 
 def _load(path):
@@ -76,6 +78,9 @@ def cmd_validate(a):
     if errs:
         print("문제 " + str(len(errs)) + "건:\n- " + "\n- ".join(errs))
         sys.exit(1)
+    warns = lint(_load(a.survey))
+    if warns:
+        print("경고 " + str(len(warns)) + "건 (정확도에 영향, 고치거나 근거를 적을 것):\n- " + "\n- ".join(warns))
     print("OK: 설문 정의에 문제 없음")
 
 
@@ -132,7 +137,7 @@ def cmd_run(a):
         idx = idx[keep]
         people = PersonaArrays(pool, idx)
         w = people.set_quotas(quotas)
-    answers = simulate_all(survey, people, a.seed)
+    answers = simulate_all(survey, people, a.seed, w)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out / "answers.npz", idx=idx.astype(np.int32), w=w,
@@ -146,6 +151,64 @@ def cmd_run(a):
         print(f"  할당 {qt.get('label')}: {int((people.codes['quota'] == qi).sum()):,}명, 목표 비율 {float(qt['share']) * 100:.0f}% (가중치로 맞춤)")
     kind = "전원(전수)" if census else f"{pool_n:,}명 중 무작위"
     print(f"OK: {people.n:,}명 가상 응답 생성 [{kind}], {time.time() - t0:.1f}초 -> {out / 'results.json'}")
+
+
+def cmd_priors(a):
+    import priors
+    print(priors.report(_load(a.survey), a.file, a.k))
+
+
+def cmd_check(a):
+    """10만 명 표본으로 빠르게 돌려 rubric 이 의도대로 나오는지 본다(보고서용 아님)."""
+    survey = _load(a.survey)
+    errs = validate(survey)
+    if errs:
+        print("설문 정의 오류:\n- " + "\n- ".join(errs))
+        sys.exit(1)
+    pool = PersonaPool()
+    idx = select_np(pool, _load(a.filters) if a.filters else {})
+    rng = np.random.default_rng([a.seed, 7])
+    if len(idx) > a.n:
+        idx = np.sort(rng.choice(idx, size=a.n, replace=False))
+    people = PersonaArrays(pool, idx)
+    ans = simulate_all(survey, people, a.seed)
+    sc, sv = people.attr("sex")
+    ac, av = people.attr("age_band")
+    groups = [(v, sc == i) for i, v in enumerate(sv)] + [(v, ac == i) for i, v in enumerate(av)]
+    pct = lambda d: "/".join(str(int(round(x * 100))) for x in d)  # noqa: E731
+    for q in survey["questions"]:
+        if q["type"] not in ("likert", "single"):
+            continue
+        x = ans[q["id"]]
+        if q["type"] == "likert":
+            lo, hi = int(q["scale"]["min"]), int(q["scale"]["max"])
+            codes = list(range(lo, hi + 1))
+        else:
+            codes = [int(o["code"]) for o in q["options"]]
+
+        def dist(m):
+            v = x[m]
+            v = v[np.isin(v, codes)]
+            return [float((v == c).mean()) if len(v) else 0.0 for c in codes]
+        allm = np.ones(len(x), dtype=bool)
+        d = dist(allm)
+        t = (q.get("rubric") or {}).get("target")
+        line = f"[{q['id']}] 결과 {pct(d)}"
+        if t:
+            line += f"  (목표 {pct([float(t.get(str(c), 0)) for c in codes])})"
+        print(line)
+        if q["type"] == "likert":
+            k = len(codes) - 1 or 1
+            pos = lambda dd: sum(i * p for i, p in enumerate(dd)) / k  # noqa: E731
+            labs = (q["scale"].get("labels") or {})
+            first, last = labs.get(str(lo), str(lo)), labs.get(str(hi), str(hi))
+            base = pos(d)
+            print(f"   평균 위치(0='{first}' 쪽, 1='{last}' 쪽): " + " ".join(f"{g} {pos(dist(m)):.2f}" for g, m in groups))
+            far = sorted(((pos(dist(m)) - base, g) for g, m in groups), key=lambda z: z[0])
+            if abs(far[0][0]) >= 0.01 or abs(far[-1][0]) >= 0.01:
+                print(f"   → '{first}' 쪽으로 가장 기운 집단: {far[0][1]}, '{last}' 쪽: {far[-1][1]}")
+        else:
+            print("   " + "; ".join(f"{g} {pct(dist(m))}" for g, m in groups))
 
 
 def cmd_stats(a):
@@ -232,6 +295,17 @@ def main(argv=None):
     s = sub.add_parser("validate", help="설문 정의 검사")
     s.add_argument("--survey", required=True)
     s.set_defaults(fn=cmd_validate)
+    s = sub.add_parser("priors", help="비슷한 실제 설문 문항의 성별·연령별 응답(규칙 근거)")
+    s.add_argument("--survey", required=True)
+    s.add_argument("--k", type=int, default=5)
+    s.add_argument("--file", help="다른 실측 자료 파일(기본: data/priors_kr.json.xz)")
+    s.set_defaults(fn=cmd_priors)
+    s = sub.add_parser("check", help="10만 명으로 빠르게 돌려 의도대로 나오는지 확인")
+    s.add_argument("--survey", required=True)
+    s.add_argument("--filters")
+    s.add_argument("--n", type=int, default=100000)
+    s.add_argument("--seed", type=int, default=1)
+    s.set_defaults(fn=cmd_check)
     s = sub.add_parser("run", help="가상 응답 생성")
     s.add_argument("--survey", required=True)
     s.add_argument("--filters")

@@ -16,3 +16,17 @@ Persona narrative text is not included. Region group, occupation group and
 family group labels come from the ISHUTAR Labs structuring of the original data.
 
 데이터 출처: NVIDIA Nemotron-Personas-Korea (CC BY 4.0). 인구통계 열만 남겨 코드값으로 압축함.
+
+---------------------------------------------------------------------------
+kosensus/data/priors_kr.json.xz contains aggregated response distributions
+(share of each answer option by sex and by age group; no respondent-level data)
+for survey items from:
+
+  김지범, 강정한, 김석호, 김창환, 박원호, 심재만, 이윤석, 최슬기, 김솔이, 김월화. (2025).
+  한국종합사회조사 2003-2025. 서울: 성균관대학교 출판부.  (Korean General Social Survey, KGSS)
+  https://kgss.skku.edu
+
+  통계청. 사회조사. 국가통계포털(KOSIS, kosis.kr).  (Statistics Korea, Social Survey)
+
+These are used only as reference evidence when Claude writes response rules.
+Reports cite both sources. 응답 규칙 참고용 집계 분포이며 보고서에 출처를 표기함.

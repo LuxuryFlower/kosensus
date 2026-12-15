@@ -142,6 +142,8 @@ def default_breakdown(filt: dict) -> list[str]:
 # 본문은 블록 단위로 만들고, 브라우저에서 블록 높이를 실측해 A4 지면에 채운다.
 
 DATA_SOURCE = "NVIDIA Nemotron-Personas-Korea (CC BY 4.0)"
+PRIORS_SOURCE = ("김지범, 강정한, 김석호, 김창환, 박원호, 심재만, 이윤석, 최슬기, 김솔이, 김월화. (2025). "
+                 "한국종합사회조사 2003-2025. 서울: 성균관대학교 출판부. / 통계청. 사회조사. 국가통계포털(KOSIS, kosis.kr).")
 CENSUS = True  # 조건 해당자 전원 응답이면 표본오차 표기를 뺀다(build_html 이 정함)
 DISCLAIMER = "실제 조사 사전 검증 도구 — 실제 조사를 대체하지 않음."
 TYPE_LABEL = {"likert": "평가형 응답", "single": "단일 응답", "multi": "중복 응답",
@@ -625,6 +627,8 @@ def build_html(res: dict, notes: dict | None = None) -> str:
         ("집단 차이 표시", "척도 평균 0.3점 이상, 선택 비율 10%p 이상 차이 나는 집단 비교만 03 장에 싣습니다(유의성 검정 아님)."),
         ("한계", "응답 규칙은 공개 통계와 상식에 기댄 추정입니다. 페르소나는 만 19세 이상 일반 성인 합성 인구로, 소속·경력·담당 업무 정보가 없습니다."),
         ("데이터 출처", f'{DATA_SOURCE}, <a href="https://huggingface.co/datasets/nvidia/Nemotron-Personas-Korea">huggingface.co/datasets/nvidia/Nemotron-Personas-Korea</a>'),
+        ("응답 규칙 참고 자료", "성별·연령 차이의 방향과 크기는 비슷한 실제 설문 문항의 집계 분포를 참고했습니다. "
+         + PRIORS_SOURCE),
     ]), "gap")
     if rest_tables:
         push("<h3>전체 교차 분석표</h3>", "gap keep")

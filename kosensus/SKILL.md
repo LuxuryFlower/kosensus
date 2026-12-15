@@ -66,11 +66,13 @@ filters.json 예(전문가):
 ### 3. 응답 규칙 쓰기
 
 `references/rubric_guide.md` 를 읽고 문항마다 `rubric` 을 채운다. 핵심:
+- 먼저 `python scripts/kosensus.py priors --survey survey.json` 으로 문항마다 비슷한 실제 설문(KGSS·통계청 사회조사)의 성별·연령별 응답을 본다.
+- likert·single 은 **보기별 전체 비율을 `target` 으로 직접** 적는다(합 1). `mean`·로짓으로 간접 조절하지 않는다.
+- **성별·연령 차이는 모든 문항에 적는다.** 방향과 크기는 `priors` 의 실측을 따르고, 상식과 다르면 실측을 따른다. 비슷한 실측이 없거나 차이가 없다고 보면 `no_group_diff` 에 근거를 쓴다.
 - 근거가 있는 문항은 공개 조사 분포에 맞추고 `basis` 에 적는다. 검색 도구가 있으면 핵심 문항 몇 개는 찾아본다.
 - 설명 상자를 읽고 답한다는 점, 앞 문항과의 일관성(`answer_drivers`, `latent_factors`), 분기 대상자의 특성을 반영한다.
-- 집단 차이는 근거 있는 것만, 작게.
 
-`python scripts/kosensus.py validate --survey survey.json` 이 OK 가 될 때까지 고친다.
+`python scripts/kosensus.py validate --survey survey.json` 이 OK 이고 경고가 없을 때까지 고친다. 그다음 `python scripts/kosensus.py check --survey survey.json --filters filters.json` 으로 비율·집단 방향이 의도대로인지 본다(10만 명, 몇 초). 문항마다 "→ 가장 기운 집단" 줄을 읽고, 의도한 방향과 반대면 가감점 부호를 고친다(척도 첫 보기가 긍정 끝이면 부호가 뒤집힌다).
 
 ### 4. 실행
 
@@ -79,7 +81,7 @@ python scripts/kosensus.py run --survey survey.json --filters filters.json --see
 python scripts/kosensus.py stats --results run1/results.json
 ```
 
-`stats` 의 긍정률·보기 비율이 규칙을 쓸 때 의도한 값과 크게 다르면(예: 의도 70%인데 45%) `mean`·로짓을 고쳐 다시 돌린다. 한 번에 몰아서 고친다.
+`stats` 의 보기 비율·집단 차이가 의도와 크게 다르면 규칙을 고쳐 다시 돌린다. 한 번에 몰아서 고친다.
 
 ### 5. 해석 메모 → 보고서
 
