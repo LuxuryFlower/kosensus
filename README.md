@@ -15,7 +15,7 @@
 
 **Claude 앱(claude.ai, 데스크톱)**
 
-1. [Releases](https://github.com/LuxuryFlower/kosensus/releases)에서 `kosensus.zip`을 받습니다. 저장소를 받았다면 `kosensus` 폴더를 zip으로 묶어도 됩니다.
+1. [kosensus.zip](https://github.com/LuxuryFlower/kosensus/raw/main/kosensus.zip)을 받습니다(저장소 맨 위의 파일).
 2. Claude 설정의 **Customize > Skills**에서 zip을 올립니다. 코드 실행 기능이 켜져 있어야 합니다.
 
 **Claude Code**
@@ -85,5 +85,5 @@ python kosensus.py report --results run1/results.json --out report.html
 
 ```bash
 python -m unittest discover -s tests    # 시험
-python tools/package_skill.py           # dist/kosensus.zip
+python tools/package_skill.py           # kosensus.zip 다시 만들기
 ```
