@@ -66,7 +66,7 @@ def main():
     out.parent.mkdir(parents=True, exist_ok=True)
     data = {"version": 1,
             "citation": {
-                "KGSS": "김지범 외. (2025). 한국종합사회조사 2003-2025. 서울: 성균관대학교 출판부.",
+                "KGSS": "김지범 외. 한국종합사회조사(KGSS) 2003-2025 누적자료(public v2). 성균관대학교 동아시아학술원 서베이리서치센터. https://kgss.skku.edu",
                 "통계청 사회조사": "통계청. 사회조사. 국가통계포털(KOSIS, kosis.kr)."},
             "note": "문항별 성별·연령대별 응답 비율(무응답·거절 제외 후 재계산). 원자료가 아니라 집계 분포.",
             "items": items}

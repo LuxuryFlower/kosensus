@@ -142,8 +142,7 @@ def default_breakdown(filt: dict) -> list[str]:
 # 본문은 블록 단위로 만들고, 브라우저에서 블록 높이를 실측해 A4 지면에 채운다.
 
 DATA_SOURCE = "NVIDIA Nemotron-Personas-Korea (CC BY 4.0)"
-PRIORS_SOURCE = ("김지범, 강정한, 김석호, 김창환, 박원호, 심재만, 이윤석, 최슬기, 김솔이, 김월화. (2025). "
-                 "한국종합사회조사 2003-2025. 서울: 성균관대학교 출판부. / 통계청. 사회조사. 국가통계포털(KOSIS, kosis.kr).")
+PRIORS_SOURCE = ("김지범 외. 한국종합사회조사(KGSS) 2003-2025 누적자료(public v2). 성균관대학교 동아시아학술원 서베이리서치센터. https://kgss.skku.edu / 통계청. 사회조사. 국가통계포털(KOSIS, kosis.kr).")
 CENSUS = True  # 조건 해당자 전원 응답이면 표본오차 표기를 뺀다(build_html 이 정함)
 DISCLAIMER = "실제 조사 사전 검증 도구 — 실제 조사를 대체하지 않음."
 TYPE_LABEL = {"likert": "평가형 응답", "single": "단일 응답", "multi": "중복 응답",

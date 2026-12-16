@@ -196,7 +196,7 @@ def main():
     if a.dump_loadings and fl:
         Path(a.dump_loadings).write_text(json.dumps({v: [float(z) for z in l] for v, l in fl.items()}), encoding="utf-8")
     data = {"version": 3, "factor_labels": FACTOR_LABELS if fl else [],
-            "citation": {"KGSS": "김지범 외. (2025). 한국종합사회조사 2003-2025. 서울: 성균관대학교 출판부.",
+            "citation": {"KGSS": "김지범 외. 한국종합사회조사(KGSS) 2003-2025 누적자료(public v2). 성균관대학교 동아시아학술원 서베이리서치센터. https://kgss.skku.edu",
                          "통계청 사회조사": "통계청. 사회조사. 국가통계포털(KOSIS, kosis.kr)."},
             "note": "문항 x 조사연도별 전체·성별·연령대·학력별 응답 비율(가중, 무응답 제외)과 문항별 공통 성향 부하(fl). 원자료 아님.",
             "items": out}

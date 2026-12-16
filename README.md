@@ -142,7 +142,7 @@ python kosensus.py export-csv --results run1/results.json --out all.csv.gz   # �
 ## 데이터와 라이선스
 
 - 페르소나: NVIDIA, [Nemotron-Personas-Korea](https://huggingface.co/datasets/nvidia/Nemotron-Personas-Korea) (CC BY 4.0). 인구통계 열(성별, 나이, 시도, 권역, 직업군, 직업명, 학력, 혼인 상태, 가구 형태)만 남겨 압축했습니다(1.3MB). 만드는 방법은 `tools/build_personas.py`.
-- 응답 규칙 참고 자료(`kosensus/data/priors_kr.json.xz`): 한국종합사회조사(김지범 외. (2025). 한국종합사회조사 2003-2025. 서울: 성균관대학교 출판부)의 문항 × 조사연도별 전체·성별·연령대·학력별 응답 비율(가중) 집계와 통계청 사회조사(KOSIS)의 성별·연령대별 집계. 개인 응답 원자료는 없습니다. 보고서의 참고자료 장에 출처가 들어갑니다. 만드는 방법은 `tools/build_priors_kgss.py`(KGSS 원자료는 KGSS 홈페이지에서 직접 받아야 함), `tools/build_priors.py`.
+- 응답 규칙 참고 자료(`kosensus/data/priors_kr.json.xz`): 한국종합사회조사(김지범 외. 한국종합사회조사(KGSS) 2003-2025 누적자료(public v2). 성균관대학교 동아시아학술원 서베이리서치센터. https://kgss.skku.edu)의 문항 × 조사연도별 전체·성별·연령대·학력별 응답 비율(가중) 집계와 통계청 사회조사(KOSIS)의 성별·연령대별 집계. 개인 응답 원자료는 없습니다. KGSS 서베이리서치센터로부터 출처 표기를 조건으로 이용 허락을 받았고, 보고서의 참고자료 장에 출처가 자동으로 들어갑니다. 만드는 방법은 `tools/build_priors_kgss.py`(KGSS 원자료는 KGSS 홈페이지에서 직접 받아야 함), `tools/build_priors.py`.
 - 코드: MIT 라이선스(`LICENSE`). 데이터 출처 표기는 `NOTICE`.
 
 ## 개발
