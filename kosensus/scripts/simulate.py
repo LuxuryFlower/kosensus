@@ -4,6 +4,8 @@
 """
 from __future__ import annotations
 
+import re
+
 
 QUESTION_TYPES = {"likert", "single", "multi", "numeric", "open"}
 PERSONA_ATTRS = {"sex", "age_band", "province", "region_group", "occupation_group",
@@ -53,6 +55,7 @@ def lint(survey: dict) -> list[str]:
         nd = r.get("no_group_diff") or {}
         if "education_level" in have:
             have.add("edu3")
+        have |= set((r.get("group_targets") or {}).keys())
         miss = [a for a in GROUP_ATTRS if a not in have and a not in nd]
         if miss:
             out.append(f"[{q.get('id')}] 집단 차이 미기재: {', '.join(miss)} (drivers 를 쓰거나 no_group_diff 에 근거)")
@@ -95,6 +98,30 @@ def validate(survey: dict) -> list[str]:
         for d in r.get("drivers", []):
             if d.get("attribute") not in PERSONA_ATTRS:
                 errs.append(f"{where} drivers 속성 '{d.get('attribute')}' 은 쓸 수 없음 ({sorted(PERSONA_ATTRS)})")
+        fl = r.get("factor_loadings") or {}
+        for k, v in fl.items():
+            if k not in factors and not re.fullmatch(r"F[1-8]", str(k)):
+                errs.append(f"{where} factor_loadings 의 '{k}' 는 latent_factors 에도 없고 F1~F8 도 아님")
+            try:
+                if abs(float(v)) > 0.95:
+                    errs.append(f"{where} factor_loadings 값은 -0.95~0.95 (상관 단위)")
+            except (TypeError, ValueError):
+                errs.append(f"{where} factor_loadings 값은 숫자")
+        if fl and q.get("type") != "likert":
+            errs.append(f"{where} factor_loadings 는 likert 문항에만 쓴다")
+        if fl and sum(float(v) ** 2 for v in fl.values() if isinstance(v, (int, float))) > 0.95:
+            errs.append(f"{where} factor_loadings 제곱합이 0.95 를 넘음")
+        for attr, groups in (r.get("group_targets") or {}).items():
+            if attr not in PERSONA_ATTRS:
+                errs.append(f"{where} group_targets 속성 '{attr}' 은 쓸 수 없음")
+                continue
+            for g, tv in (groups or {}).items():
+                if q.get("type") == "likert" and not isinstance(tv, (int, float, dict)):
+                    errs.append(f"{where} group_targets[{attr}][{g}] 는 평균 위치(0~1 숫자) 또는 보기별 비율")
+                elif isinstance(tv, (int, float)) and not 0 <= float(tv) <= 1:
+                    errs.append(f"{where} group_targets[{attr}][{g}] 평균 위치는 0~1")
+                elif q.get("type") == "single" and not isinstance(tv, dict):
+                    errs.append(f"{where} group_targets[{attr}][{g}] 는 보기별 비율 {{번호: 비율}}")
         for l in r.get("latent", []):
             if l.get("factor") not in factors:
                 errs.append(f"{where} latent factor '{l.get('factor')}' 이 latent_factors 에 없음")

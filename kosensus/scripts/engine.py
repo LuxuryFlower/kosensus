@@ -11,6 +11,8 @@
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 
 from simulate import validate
@@ -229,6 +231,123 @@ def _latent_opts(latent_spec, z, codes, n) -> np.ndarray:
     return out
 
 
+def _group_masks(gt: dict, people) -> list:
+    """group_targets -> [(속성, 집단 마스크, 목표)]. 없는 속성·값은 건너뛴다."""
+    out = []
+    for attr, groups in (gt or {}).items():
+        if attr not in people.codes:
+            continue
+        codes, vals = people.attr(attr)
+        for g, tv in (groups or {}).items():
+            if g in vals:
+                out.append((attr, codes == vals.index(g), tv))
+    return out
+
+
+def _rake_likert(x, ans, lo, hi, tp, gt, people, live, w, sample=150000):
+    """집단별 목표 평균 위치(0=첫 보기, 1=끝 보기)에 맞게 집단마다 잠재 점수를 옮기고 전체 비율을 다시 맞춘다.
+
+    옮길 양은 표본(최대 15만 명)에서 반복해 구하고, 마지막에 전원에게 한 번 적용한다.
+    """
+    masks = _group_masks(gt, people)
+    if not masks or hi <= lo:
+        return ans
+    span = hi - lo
+    idx = np.flatnonzero(live)
+    if len(idx) == 0:
+        return ans
+    if len(idx) > sample:
+        idx = np.sort(np.random.default_rng(12345).choice(idx, sample, replace=False))
+    xs, ws = x[idx], w[idx]
+    ms = [m[idx] for _a, m, _t in masks]
+    tgt = []
+    for _a, _m, tv in masks:
+        tgt.append(float(tv if not isinstance(tv, dict) else
+                         sum((int(k) - lo) / span * float(p) for k, p in tv.items()) / max(sum(float(p) for p in tv.values()), 1e-9)))
+    sx = float(np.std(xs)) or 1.0
+    sh = np.zeros(len(masks))
+    cq = None if tp is None else np.cumsum(tp)[:-1]
+
+    def cut(xx, ww):
+        if cq is None:
+            return np.clip(np.rint(xx), lo, hi).astype(np.int64)
+        cuts = _wquantile(xx, ww, cq)
+        cuts[cq >= 1 - 1e-9] = np.inf
+        return (lo + np.searchsorted(cuts, xx, side="right")).astype(np.int64)
+    cur_shift = np.zeros(len(xs))
+    for _ in range(30):
+        a = cut(xs + cur_shift, ws)
+        worst = 0.0
+        for j, m in enumerate(ms):
+            if not m.any():
+                continue
+            d = tgt[j] - float(np.average((a[m] - lo) / span, weights=ws[m]))
+            worst = max(worst, abs(d))
+            sh[j] += d * 2.5 * sx
+            cur_shift[m] += d * 2.5 * sx
+        if worst < 0.002:
+            break
+    full = np.zeros(len(x))
+    for j, (_a, m, _t) in enumerate(masks):
+        full[m] += sh[j]
+    xx = x + full
+    if cq is None:
+        return np.clip(np.rint(xx), lo, hi).astype(np.int64)
+    cuts = _wquantile(xx[live], w[live], cq)
+    cuts[cq >= 1 - 1e-9] = np.inf
+    return (lo + np.searchsorted(cuts, xx, side="right")).astype(np.int64)
+
+
+def _rake_single(L, tp, gt, people, live, w, codes, sample=150000):
+    """집단별 목표 보기 비율에 맞게 로짓을 집단마다 조정(레이킹)하고 전체 비율을 다시 맞춘다.
+
+    보정값(집단별·보기별 더할 값)은 표본(최대 15만 명)에서 구해 전원에게 똑같이 더한다(100만 명 전체를 반복 계산하지 않음).
+    """
+    masks = [(a, m, tv) for a, m, tv in _group_masks(gt, people) if isinstance(tv, dict)]
+    if not masks:
+        return L
+    n = len(w)
+    L = np.array(L, dtype=np.float64)
+    if L.shape[0] == 1:
+        L = np.repeat(L, n, axis=0)
+    idx = np.flatnonzero(live)
+    if len(idx) > sample:
+        idx = np.sort(np.random.default_rng(12345).choice(idx, sample, replace=False))
+    Ls = L[idx].copy()
+    ws = w[idx]
+    ms = [m[idx] for _a, m, _t in masks]
+    off = [np.zeros(len(codes)) for _ in masks]
+    glob = np.zeros(len(codes))
+
+    def probs(sel):
+        P = np.exp(Ls[sel] - Ls[sel].max(axis=1, keepdims=True))
+        P /= P.sum(axis=1, keepdims=True)
+        ww = ws[sel] / ws[sel].sum()
+        return (P * ww[:, None]).sum(axis=0)
+    for _ in range(40):
+        worst = 0.0
+        for j, (_a, _m, tv) in enumerate(masks):
+            if not ms[j].any():
+                continue
+            t = np.array([max(float(tv.get(c, 0.0)), 1e-6) for c in codes])
+            t /= t.sum()
+            cur = probs(ms[j])
+            worst = max(worst, float(np.abs(cur - t).max()))
+            d = np.log(t / np.clip(cur, 1e-9, 1))
+            Ls[ms[j]] += d[None, :]
+            off[j] += d
+        if tp is not None:
+            d = np.log(np.clip(tp, 1e-6, 1) / np.clip(probs(np.ones(len(idx), bool)), 1e-9, 1))
+            Ls += d[None, :]
+            glob += d
+        if worst < 0.002:
+            break
+    for j, (_a, m, _t) in enumerate(masks):
+        L[m] += off[j][None, :]
+    L += glob[None, :]
+    return L
+
+
 def _wquantile(x: np.ndarray, w: np.ndarray, qs) -> np.ndarray:
     o = np.argsort(x, kind="stable")
     cw = np.cumsum(w[o])
@@ -259,6 +378,11 @@ def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray |
     for fi, f in enumerate(survey.get("latent_factors", [])):
         rng = np.random.default_rng([seed, 9001, fi])
         z[f["id"]] = rng.standard_normal(n) + _attr_add(f.get("drivers"), people)
+    # 실측(KGSS)에서 뽑은 공통 성향 요인 F1~F8: 문항이 factor_loadings 로 쓰면 그때 만든다
+    used = {k for q in survey["questions"] for k in ((q.get("rubric") or {}).get("factor_loadings") or {})}
+    for k in sorted(used):
+        if k not in z and re.fullmatch(r"F[1-8]", k):
+            z[k] = np.random.default_rng([seed, 9100, int(k[1:])]).standard_normal(n)
     A = Answers(survey)
     out = {}
     for qi, q in enumerate(survey["questions"]):
@@ -273,7 +397,12 @@ def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray |
             x = float(r.get("mean", (lo + hi) / 2)) + _attr_add(r.get("drivers"), people) + A.add(r.get("answer_drivers"), "weights", n)
             for l in r.get("latent", []):
                 x += float(l.get("loading", 0.0)) * z.get(l["factor"], 0.0)
-            x += rng.standard_normal(n) * float(r.get("sd", 0.9))
+            sd = float(r.get("sd", 0.9))
+            fl = {k: float(v) for k, v in (r.get("factor_loadings") or {}).items() if k in z}
+            share = min(sum(v * v for v in fl.values()), 0.95)
+            for k, v in fl.items():  # 상관 단위: 두 문항의 상관 ≈ 부하의 곱
+                x += sd * v * z[k]
+            x += rng.standard_normal(n) * sd * np.sqrt(1.0 - share)
             ans = np.clip(np.rint(x), lo, hi).astype(np.int64)
             tp = _target(r, [str(v) for v in range(lo, hi + 1)])
             if tp is not None:
@@ -283,6 +412,9 @@ def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray |
                     cuts = _wquantile(x[live], w[live], cq)
                     cuts[cq >= 1 - 1e-9] = np.inf  # 비율 0 인 끝 보기는 아무도 고르지 않게
                     ans = (lo + np.searchsorted(cuts, x, side="right")).astype(np.int64)
+            gt = r.get("group_targets")
+            if gt:
+                ans = _rake_likert(x, ans, lo, hi, tp, gt, people, asked & ~na & (w > 0), w)
             if q.get("dk"):
                 p = _sigmoid(_logit(r.get("dk_rate", 0.05)) + _attr_add(r.get("dk_drivers"), people)
                              + A.add(r.get("dk_answer_drivers"), "weights", n))
@@ -306,6 +438,8 @@ def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray |
                         L = L + adj[None, :]
                         if np.abs(cur - tp).max() < 2e-4:
                             break
+            if r.get("group_targets"):
+                L = _rake_single(L, tp, r["group_targets"], people, asked & ~na & (w > 0), w, codes)
             pick = np.argmax(L + _gumbel(rng, L.shape), axis=1)
             ans = np.array([int(c) for c in codes], dtype=np.int64)[pick]
         elif t == "multi":

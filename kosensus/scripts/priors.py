@@ -103,14 +103,45 @@ def describe(it: dict) -> str:
         for name, gs in groups:
             if gs:
                 lines.append(f"    {name} %: " + "; ".join(f"{_label(it, g)} {pct(d)}" for g, d in gs.items()))
+    fl = it.get("fl")
+    if fl:
+        big = [(f"F{i + 1}", v) for i, v in enumerate(fl) if abs(v) >= 0.15]
+        if big:
+            lines.append("    공통 성향 부하(이 문항 보기 순서 기준): " + ", ".join(f"{k} {v:+.2f}" for k, v in big))
     return "\n".join(lines)
+
+
+def _norm(o: str) -> str:
+    return re.sub(r"[\s()·,.]", "", str(o))
+
+
+def _order_note(q_opts: list, p_opts: list) -> str:
+    """새 문항 보기와 실측 문항 보기의 순서 관계. 값을 옮길 때 뒤집어야 하는지 알려 준다."""
+    a, b = [_norm(x) for x in q_opts], [_norm(x) for x in p_opts]
+    if a == b:
+        return "이 문항과 같음(값을 그대로 옮겨도 됨)"
+    if a == b[::-1]:
+        return "이 문항과 반대(비율은 뒤집고, 평균 위치는 1 − 값)"
+    common = [x for x in a if x in b]
+    if len(common) >= 2:
+        idx = [b.index(x) for x in common]
+        if idx == sorted(idx):
+            return f"보기 {len(common)}개가 같은 순서로 겹침(나머지는 다름: 번호를 맞춰 옮길 것)"
+        if idx == sorted(idx, reverse=True):
+            return f"보기 {len(common)}개가 반대 순서로 겹침(번호를 맞춰 뒤집어 옮길 것)"
+    return "보기가 다름(값을 그대로 옮기지 말 것: 방향·크기만 참고)"
 
 
 def report(survey: dict, path=None, k: int = 6) -> str:
     P = Priors(path)
     out = ["실측 근거(비슷한 실제 설문 문항). 같은 문항의 과거 회차가 있으면 전체 비율의 출발점으로 삼고(가장 최근 회차 + 그 뒤의 변화 추세),",
            "성별·연령·학력 차이의 방향과 크기를 정할 때 참고한다. 유사도가 낮으면(0.3 미만) 주제만 비슷한 문항이다.",
-           "출처: " + "; ".join(P.data["citation"].values()), ""]
+           "출처: " + "; ".join(P.data["citation"].values())]
+    labels = P.data.get("factor_labels") or []
+    if labels:
+        out.append("공통 성향 요인(KGSS 원자료, 인구특성 효과를 뺀 문항 간 상관에서 추출): "
+                   + ", ".join(f"F{i + 1} {lab}" for i, lab in enumerate(labels)))
+    out.append("")
     for q in survey["questions"]:
         if q.get("type") not in ("likert", "single", "multi"):
             continue
@@ -121,6 +152,6 @@ def report(survey: dict, path=None, k: int = 6) -> str:
         if not hits:
             out.append("  (비슷한 실측 문항 없음: 일반 지식으로 정하고 basis 에 그렇게 적는다)")
         for s, it in hits:
-            out.append(describe(it) + f"\n    유사도 {s:.2f}")
+            out.append(describe(it) + f"\n    유사도 {s:.2f} | 보기 순서: {_order_note(opts, it['o'])}")
         out.append("")
     return "\n".join(out)

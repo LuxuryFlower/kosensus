@@ -235,6 +235,48 @@ class TargetTest(unittest.TestCase):
         self.assertTrue(any("집단 차이 미기재" in x for x in w))
 
 
+class FactorAndGroupTargetTest(unittest.TestCase):
+    def test_factor_loadings_make_correlation(self):
+        mk = lambda qid, lam: {"id": qid, "type": "likert", "text": "t", "section": "S", "scale": AGREE,  # noqa: E731
+                               "rubric": {"target": {"1": 0.1, "2": 0.25, "3": 0.3, "4": 0.25, "5": 0.1},
+                                          "factor_loadings": {"F2": lam},
+                                          "no_group_diff": {"sex": "x", "age_band": "x", "edu3": "x"}}}
+        s = survey([mk("Q1", 0.6), mk("Q2", 0.6), mk("Q3", -0.5)])
+        self.assertEqual(validate(s), [])
+        ans, w, people = run(s, {"province": ["세종"]})
+        r12 = np.corrcoef(ans["Q1"], ans["Q2"])[0, 1]
+        r13 = np.corrcoef(ans["Q1"], ans["Q3"])[0, 1]
+        self.assertGreater(r12, 0.25)
+        self.assertLess(r12, 0.4)
+        self.assertLess(r13, -0.18)
+        self.assertAlmostEqual(float((ans["Q1"] == 3).mean()), 0.3, delta=0.01)
+
+    def test_group_targets_likert_and_single(self):
+        q1 = {"id": "Q1", "type": "likert", "text": "t", "section": "S", "scale": AGREE,
+              "rubric": {"target": {"1": 0.2, "2": 0.2, "3": 0.2, "4": 0.2, "5": 0.2},
+                         "group_targets": {"age_band": {"20대": 0.35, "70대 이상": 0.7}},
+                         "no_group_diff": {"sex": "x", "edu3": "x"}}}
+        q2 = {"id": "Q2", "type": "single", "text": "t", "section": "S",
+              "options": [{"code": 1, "label": "a"}, {"code": 2, "label": "b"}],
+              "rubric": {"target": {"1": 0.5, "2": 0.5},
+                         "group_targets": {"sex": {"남자": {"1": 0.65, "2": 0.35}}},
+                         "no_group_diff": {"age_band": "x", "edu3": "x"}}}
+        s = survey([q1, q2])
+        self.assertEqual(validate(s), [])
+        self.assertEqual(lint(s), [])
+        ans, w, people = run(s, {"province": ["세종", "대전"]})
+        ac, av = people.attr("age_band")
+        a = ans["Q1"]
+        pos = lambda m: float(((a[m] - 1) / 4).mean())  # noqa: E731
+        self.assertAlmostEqual(pos(ac == av.index("20대")), 0.35, delta=0.02)
+        self.assertAlmostEqual(pos(ac == av.index("70대 이상")), 0.7, delta=0.02)
+        self.assertAlmostEqual(float((a == 1).mean()), 0.2, delta=0.01)
+        sc, sv = people.attr("sex")
+        b = ans["Q2"]
+        self.assertAlmostEqual(float((b[sc == sv.index("남자")] == 1).mean()), 0.65, delta=0.02)
+        self.assertAlmostEqual(float((b == 1).mean()), 0.5, delta=0.02)
+
+
 class MergeTest(unittest.TestCase):
     def test_merge_averages_targets_and_drivers(self):
         import subprocess

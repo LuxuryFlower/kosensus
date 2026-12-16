@@ -30,7 +30,7 @@ from engine import PersonaArrays, select_np, simulate_all  # noqa: E402
 from stats import group_stats, stat_question  # noqa: E402
 import selector as sel  # noqa: E402
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 def _load(path):
@@ -222,6 +222,12 @@ def cmd_merge(a):
     S = [_load(p) for p in a.surveys]
     base = json.loads(json.dumps(S[0]))
     qs = [{q["id"]: q for q in s["questions"]} for s in S]
+    lf = {f["id"]: f for f in base.get("latent_factors", [])}
+    for s in S[1:]:  # 다른 회차가 만든 공통 요인도 합친다(같은 id 는 첫 정의를 따름)
+        for f in s.get("latent_factors", []):
+            lf.setdefault(f["id"], f)
+    if lf:
+        base["latent_factors"] = list(lf.values())
     for q in base["questions"]:
         rs = [(d[q["id"]].get("rubric") or {}) for d in qs if q["id"] in d]
         r = q.setdefault("rubric", {})
@@ -249,10 +255,30 @@ def cmd_merge(a):
             drivers.append({"attribute": att, kind: acc})
         if drivers:
             r["drivers"] = drivers
+        fls = [x.get("factor_loadings") or {} for x in rs]
+        keys = sorted({k for f in fls for k in f})
+        if keys:
+            r["factor_loadings"] = {k: round(sum(float(f.get(k, 0)) for f in fls) / len(rs), 3) for k in keys}
+        gts = [x.get("group_targets") or {} for x in rs]
+        gt = {}
+        for attr in sorted({a for g in gts for a in g}):
+            for grp in sorted({k for g in gts for k in (g.get(attr) or {})}):
+                vals = [g[attr][grp] for g in gts if grp in (g.get(attr) or {})]
+                if all(isinstance(v, (int, float)) for v in vals):
+                    gt.setdefault(attr, {})[grp] = round(sum(vals) / len(vals), 4)
+                elif all(isinstance(v, dict) for v in vals):
+                    ks = sorted({c for v in vals for c in v}, key=lambda c: int(c))
+                    m = {c: sum(float(v.get(c, 0)) for v in vals) / len(vals) for c in ks}
+                    tot = sum(m.values()) or 1.0
+                    gt.setdefault(attr, {})[grp] = {c: round(x / tot, 4) for c, x in m.items()}
+                else:
+                    gt.setdefault(attr, {})[grp] = vals[0]
+        if gt:
+            r["group_targets"] = gt
         nd = {}
         for x in rs:
             nd.update(x.get("no_group_diff") or {})
-        have = {d["attribute"] for d in drivers}
+        have = {d["attribute"] for d in drivers} | set(gt)
         nd = {k: v for k, v in nd.items() if k not in have}
         if nd:
             r["no_group_diff"] = nd
