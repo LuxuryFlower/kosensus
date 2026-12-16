@@ -1,4 +1,5 @@
 """kosensus 시험. 표준 라이브러리만: python -m unittest discover -s tests"""
+import json
 import subprocess
 import sys
 import tempfile
@@ -192,7 +193,8 @@ class TargetTest(unittest.TestCase):
         q = {"id": "Q1", "type": "likert", "text": "t", "section": "S", "scale": AGREE,
              "rubric": {"target": {"1": 0.87, "2": 0.10, "3": 0.02, "4": 0.01, "5": 0.0}, "sd": 0.9,
                         "drivers": [{"attribute": "age_band", "weights": {"70대 이상": 0.8, "20대": -0.3}},
-                                    {"attribute": "sex", "weights": {"여자": 0.1}}]}}
+                                    {"attribute": "sex", "weights": {"여자": 0.1}},
+                                    {"attribute": "edu3", "weights": {"대졸 이상": 0.2}}]}}
         s = survey([q])
         self.assertEqual(validate(s), [])
         self.assertEqual(lint(s), [])
@@ -209,7 +211,7 @@ class TargetTest(unittest.TestCase):
              "options": [{"code": 1, "label": "a"}, {"code": 2, "label": "b"}, {"code": 3, "label": "c"}],
              "rubric": {"target": {"1": 0.6, "2": 0.3, "3": 0.1},
                         "drivers": [{"attribute": "sex", "option_weights": {"여자": {"2": 0.8}}}],
-                        "no_group_diff": {"age_band": "근거"}}}
+                        "no_group_diff": {"age_band": "근거", "edu3": "근거"}}}
         s = survey([q])
         self.assertEqual(validate(s), [])
         self.assertEqual(lint(s), [])
@@ -231,6 +233,25 @@ class TargetTest(unittest.TestCase):
         w = lint(survey([q2]))
         self.assertTrue(any("option_weights" in x for x in w))
         self.assertTrue(any("집단 차이 미기재" in x for x in w))
+
+
+class MergeTest(unittest.TestCase):
+    def test_merge_averages_targets_and_drivers(self):
+        import subprocess
+        import tempfile
+        mk = lambda t, w: survey([{"id": "Q1", "type": "likert", "text": "t", "section": "S", "scale": AGREE,  # noqa: E731
+                                   "rubric": {"target": t, "drivers": [{"attribute": "sex", "weights": {"여자": w}}],
+                                              "no_group_diff": {"age_band": "x", "edu3": "x"}}}])
+        with tempfile.TemporaryDirectory() as d:
+            a, b, o = Path(d) / "a.json", Path(d) / "b.json", Path(d) / "o.json"
+            a.write_text(json.dumps(mk({"1": 0.2, "2": 0.2, "3": 0.2, "4": 0.2, "5": 0.2}, 0.4), ensure_ascii=False), encoding="utf-8")
+            b.write_text(json.dumps(mk({"1": 0.4, "2": 0.3, "3": 0.1, "4": 0.1, "5": 0.1}, 0.0), ensure_ascii=False), encoding="utf-8")
+            r = subprocess.run([sys.executable, str(SCRIPTS / "kosensus.py"), "merge", "--surveys", str(a), str(b), "--out", str(o)],
+                               capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            q = json.loads(o.read_text(encoding="utf-8"))["questions"][0]["rubric"]
+            self.assertAlmostEqual(q["target"]["1"], 0.3, places=3)
+            self.assertAlmostEqual(q["drivers"][0]["weights"]["여자"], 0.2, places=6)
 
 
 class PriorsTest(unittest.TestCase):

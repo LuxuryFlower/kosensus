@@ -35,6 +35,12 @@ class PersonaArrays:
                 self.values[col] = list(pool.values[col])
         self.values["quota"] = []
         self.codes["quota"] = np.full(self.n, -1, dtype=np.int32)
+        # 학력 3단계(실측 자료의 학력 구분과 같음): 중졸 이하 / 고졸 / 대졸 이상(전문대 포함)
+        e3 = {"무학": 0, "초등학교": 0, "중학교": 0, "고등학교": 1}
+        ev = self.values["education_level"]
+        lut = np.array([e3.get(v, 2) for v in ev], dtype=np.int32)
+        self.values["edu3"] = ["중졸 이하", "고졸", "대졸 이상"]
+        self.codes["edu3"] = lut[self.codes["education_level"]]
 
     def set_quotas(self, quotas: list[dict]) -> np.ndarray:
         """할당 집단 표시와 가중치. 어느 할당에도 안 드는 사람은 가중치 0."""

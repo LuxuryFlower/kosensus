@@ -6,6 +6,7 @@
   python kosensus.py validate --survey survey.json
   python kosensus.py priors   --survey survey.json [--k 5]          # 비슷한 실제 설문(KGSS·통계청)의 성별·연령별 응답
   python kosensus.py check    --survey survey.json [--filters f.json]   # 10만 명으로 빠르게: 의도한 비율·집단 차이 확인
+  python kosensus.py merge    --surveys a.json b.json --out survey.json # 따로 두 번 쓴 규칙을 평균(흔들림 줄이기)
   python kosensus.py run      --survey survey.json --filters f.json --seed 1 --out 결과폴더   # 조건 해당자 전원
   python kosensus.py stats    --results 결과폴더/results.json
   python kosensus.py report   --results 결과폴더/results.json [--notes notes.json] --out report.html
@@ -29,7 +30,7 @@ from engine import PersonaArrays, select_np, simulate_all  # noqa: E402
 from stats import group_stats, stat_question  # noqa: E402
 import selector as sel  # noqa: E402
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 def _load(path):
@@ -174,7 +175,9 @@ def cmd_check(a):
     ans = simulate_all(survey, people, a.seed)
     sc, sv = people.attr("sex")
     ac, av = people.attr("age_band")
-    groups = [(v, sc == i) for i, v in enumerate(sv)] + [(v, ac == i) for i, v in enumerate(av)]
+    ec, ev = people.attr("edu3")
+    groups = [(v, sc == i) for i, v in enumerate(sv)] + [(v, ac == i) for i, v in enumerate(av)] \
+        + [(v, ec == i) for i, v in enumerate(ev)]
     pct = lambda d: "/".join(str(int(round(x * 100))) for x in d)  # noqa: E731
     for q in survey["questions"]:
         if q["type"] not in ("likert", "single"):
@@ -209,6 +212,60 @@ def cmd_check(a):
                 print(f"   → '{first}' 쪽으로 가장 기운 집단: {far[0][1]}, '{last}' 쪽: {far[-1][1]}")
         else:
             print("   " + "; ".join(f"{g} {pct(dist(m))}" for g, m in groups))
+
+
+def cmd_merge(a):
+    """같은 설문의 규칙을 여러 번 따로 쓴 것을 평균한다(실행마다 흔들리는 폭을 줄임).
+
+    target 은 보기별 평균, drivers 의 가감점은 속성·값별 평균(없는 쪽은 0)으로 합친다. 나머지는 첫 파일을 따른다.
+    """
+    S = [_load(p) for p in a.surveys]
+    base = json.loads(json.dumps(S[0]))
+    qs = [{q["id"]: q for q in s["questions"]} for s in S]
+    for q in base["questions"]:
+        rs = [(d[q["id"]].get("rubric") or {}) for d in qs if q["id"] in d]
+        r = q.setdefault("rubric", {})
+        if all(x.get("target") for x in rs):
+            keys = sorted({k for x in rs for k in x["target"]}, key=lambda k: int(k))
+            t = {k: sum(float(x["target"].get(k, 0)) for x in rs) / len(rs) for k in keys}
+            tot = sum(t.values()) or 1.0
+            r["target"] = {k: round(v / tot, 4) for k, v in t.items()}
+        merged = {}
+        for x in rs:
+            for d in x.get("drivers", []):
+                key = (d.get("attribute"), "option_weights" if "option_weights" in d else "weights")
+                merged.setdefault(key, []).append(d)
+        drivers = []
+        for (att, kind), ds in merged.items():
+            acc = {}
+            for d in ds:
+                for val, wv in d[kind].items():
+                    if kind == "weights":
+                        acc[val] = acc.get(val, 0.0) + float(wv) / len(rs)
+                    else:
+                        tgt = acc.setdefault(val, {})
+                        for c, ww in wv.items():
+                            tgt[c] = tgt.get(c, 0.0) + float(ww) / len(rs)
+            drivers.append({"attribute": att, kind: acc})
+        if drivers:
+            r["drivers"] = drivers
+        nd = {}
+        for x in rs:
+            nd.update(x.get("no_group_diff") or {})
+        have = {d["attribute"] for d in drivers}
+        nd = {k: v for k, v in nd.items() if k not in have}
+        if nd:
+            r["no_group_diff"] = nd
+        else:
+            r.pop("no_group_diff", None)
+        if len(rs) > 1:
+            r["basis"] = f"{len(rs)}회 독립 작성 평균. " + str(rs[0].get("basis", ""))
+    errs = validate(base)
+    if errs:
+        print("합친 결과 오류:\n- " + "\n- ".join(errs))
+        sys.exit(1)
+    Path(a.out).write_text(json.dumps(base, ensure_ascii=False, indent=1), encoding="utf-8")
+    print(f"OK: {len(S)}개 규칙을 평균 -> {a.out}")
 
 
 def cmd_stats(a):
@@ -306,6 +363,10 @@ def main(argv=None):
     s.add_argument("--n", type=int, default=100000)
     s.add_argument("--seed", type=int, default=1)
     s.set_defaults(fn=cmd_check)
+    s = sub.add_parser("merge", help="같은 설문을 여러 번 따로 쓴 규칙을 평균")
+    s.add_argument("--surveys", nargs="+", required=True)
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=cmd_merge)
     s = sub.add_parser("run", help="가상 응답 생성")
     s.add_argument("--survey", required=True)
     s.add_argument("--filters")

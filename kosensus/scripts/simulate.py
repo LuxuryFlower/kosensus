@@ -7,7 +7,7 @@ from __future__ import annotations
 
 QUESTION_TYPES = {"likert", "single", "multi", "numeric", "open"}
 PERSONA_ATTRS = {"sex", "age_band", "province", "region_group", "occupation_group",
-                 "education_level", "marital_status", "family_group", "occupation", "quota"}
+                 "education_level", "edu3", "marital_status", "family_group", "occupation", "quota"}
 
 
 def _codes(q: dict) -> list[str]:
@@ -30,7 +30,7 @@ def _check_target(where: str, t, codes: list[str]) -> list[str]:
     return errs
 
 
-GROUP_ATTRS = ("sex", "age_band")
+GROUP_ATTRS = ("sex", "age_band", "edu3")
 
 
 def lint(survey: dict) -> list[str]:
@@ -51,6 +51,8 @@ def lint(survey: dict) -> list[str]:
             r = dict(r, drivers=[d for d in r.get("drivers", []) if "option_weights" in d])
         have = {d.get("attribute") for d in r.get("drivers", [])}
         nd = r.get("no_group_diff") or {}
+        if "education_level" in have:
+            have.add("edu3")
         miss = [a for a in GROUP_ATTRS if a not in have and a not in nd]
         if miss:
             out.append(f"[{q.get('id')}] 집단 차이 미기재: {', '.join(miss)} (drivers 를 쓰거나 no_group_diff 에 근거)")

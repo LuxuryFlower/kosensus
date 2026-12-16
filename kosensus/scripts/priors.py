@@ -63,6 +63,8 @@ class Priors:
 
 
 def overall(it: dict) -> list[float]:
+    if it.get("all"):
+        return it["all"]
     sex = it["sex"]
     keys = [k for k in SEX_W if k in sex] or list(sex)
     w = [SEX_W.get(k, 1.0) for k in keys]
@@ -80,28 +82,34 @@ def pos(d: list[float]) -> float:
     return sum(i * x for i, x in enumerate(d)) / s / (k - 1)
 
 
+def _label(it: dict, g: str) -> str:
+    if g == "60대" and "70대 이상" not in it.get("age", {}) and it["src"] != "KGSS":
+        return "60세 이상"
+    return g
+
+
 def describe(it: dict) -> str:
     pct = lambda d: "/".join(f"{round(x * 100)}" for x in d)  # noqa: E731
     lines = [f"  - [{it['src']} {it['y']}] {it['t']}",
              f"    보기: {' | '.join(it['o'])}",
              f"    전체 %: {pct(overall(it))}"]
-    sex, age = it["sex"], it["age"]
+    groups = [("성별", it.get("sex", {})), ("연령", it.get("age", {})), ("학력", it.get("edu", {}))]
     if it["ord"]:
-        s = " ".join(f"{g} {pos(d):.2f}" for g, d in sex.items())
-        a = " ".join(f"{'60세 이상' if g == '60대' and '70대 이상' not in age and it['src'] != 'KGSS' else g} {pos(d):.2f}"
-                     for g, d in age.items())
-        lines.append(f"    평균 위치(0='{it['o'][0]}' 쪽, 1='{it['o'][-1]}' 쪽): {s} | {a}")
+        lines.append(f"    평균 위치(0='{it['o'][0]}' 쪽, 1='{it['o'][-1]}' 쪽):")
+        for name, gs in groups:
+            if gs:
+                lines.append(f"      {name}: " + " ".join(f"{_label(it, g)} {pos(d):.2f}" for g, d in gs.items()))
     else:
-        lines.append("    성별 %: " + "; ".join(f"{g} {pct(d)}" for g, d in sex.items()))
-        if age:
-            ks = list(age)
-            lines.append(f"    연령 %: {ks[0]} {pct(age[ks[0]])}; {ks[-1]} {pct(age[ks[-1]])}")
+        for name, gs in groups:
+            if gs:
+                lines.append(f"    {name} %: " + "; ".join(f"{_label(it, g)} {pct(d)}" for g, d in gs.items()))
     return "\n".join(lines)
 
 
-def report(survey: dict, path=None, k: int = 5) -> str:
+def report(survey: dict, path=None, k: int = 6) -> str:
     P = Priors(path)
-    out = ["실측 근거(비슷한 실제 설문 문항). 성별·연령 차이의 방향과 크기를 정할 때 참고한다.",
+    out = ["실측 근거(비슷한 실제 설문 문항). 같은 문항의 과거 회차가 있으면 전체 비율의 출발점으로 삼고(가장 최근 회차 + 그 뒤의 변화 추세),",
+           "성별·연령·학력 차이의 방향과 크기를 정할 때 참고한다. 유사도가 낮으면(0.3 미만) 주제만 비슷한 문항이다.",
            "출처: " + "; ".join(P.data["citation"].values()), ""]
     for q in survey["questions"]:
         if q.get("type") not in ("likert", "single", "multi"):

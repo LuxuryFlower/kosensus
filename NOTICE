@@ -19,7 +19,8 @@ family group labels come from the ISHUTAR Labs structuring of the original data.
 
 ---------------------------------------------------------------------------
 kosensus/data/priors_kr.json.xz contains aggregated response distributions
-(share of each answer option by sex and by age group; no respondent-level data)
+(share of each answer option overall and by sex, age group and education, per survey
+year, weighted; no respondent-level data)
 for survey items from:
 
   김지범, 강정한, 김석호, 김창환, 박원호, 심재만, 이윤석, 최슬기, 김솔이, 김월화. (2025).
