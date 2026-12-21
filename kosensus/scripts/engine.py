@@ -381,8 +381,8 @@ def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray |
     # 실측(KGSS)에서 뽑은 공통 성향 요인 F1~F8: 문항이 factor_loadings 로 쓰면 그때 만든다
     used = {k for q in survey["questions"] for k in ((q.get("rubric") or {}).get("factor_loadings") or {})}
     for k in sorted(used):
-        if k not in z and re.fullmatch(r"F[1-8]", k):
-            z[k] = np.random.default_rng([seed, 9100, int(k[1:])]).standard_normal(n)
+        if k not in z and re.fullmatch(r"[FST][1-8]", k):
+            z[k] = np.random.default_rng([seed, 9100, {"F": 0, "S": 100, "T": 200}[k[0]] + int(k[1:])]).standard_normal(n)
     A = Answers(survey)
     out = {}
     for qi, q in enumerate(survey["questions"]):

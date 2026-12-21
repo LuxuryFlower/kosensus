@@ -104,10 +104,12 @@ def describe(it: dict) -> str:
             if gs:
                 lines.append(f"    {name} %: " + "; ".join(f"{_label(it, g)} {pct(d)}" for g, d in gs.items()))
     fl = it.get("fl")
+    big = []
     if fl:
-        big = [(f"F{i + 1}", v) for i, v in enumerate(fl) if abs(v) >= 0.15]
-        if big:
-            lines.append("    공통 성향 부하(이 문항 보기 순서 기준): " + ", ".join(f"{k} {v:+.2f}" for k, v in big))
+        big = [(f"F{i + 1}", v) for i, v in enumerate(fl) if abs(v) >= 0.05]
+    big += [(k, v) for k, v in (it.get("fl2") or {}).items() if abs(v) >= 0.05]
+    if big:
+        lines.append("    공통 성향 부하(이 문항 보기 순서 기준): " + ", ".join(f"{k} {v:+.2f}" for k, v in big))
     return "\n".join(lines)
 
 
@@ -134,24 +136,40 @@ def _order_note(q_opts: list, p_opts: list) -> str:
 
 def report(survey: dict, path=None, k: int = 6) -> str:
     P = Priors(path)
-    out = ["실측 근거(비슷한 실제 설문 문항). 같은 문항의 과거 회차가 있으면 전체 비율의 출발점으로 삼고(가장 최근 회차 + 그 뒤의 변화 추세),",
-           "성별·연령·학력 차이의 방향과 크기를 정할 때 참고한다. 유사도가 낮으면(0.3 미만) 주제만 비슷한 문항이다.",
+    out = ["실측 근거(비슷한 실제 설문 문항). 같은 문항의 과거 회차가 있으면 가장 최근 회차의 전체·집단별 비율을 그대로 쓰고(추세를 더 늘리지 않는다),",
+           "공통 성향 부하는 작은 값까지 모두 옮긴다. 같은 문항이 없으면 성별·연령·학력 차이의 방향과 크기를 정할 때 참고한다. 유사도가 낮으면(0.3 미만) 주제만 비슷한 문항이다.",
            "출처: " + "; ".join(P.data["citation"].values())]
     labels = P.data.get("factor_labels") or []
     if labels:
         out.append("공통 성향 요인(KGSS 원자료, 인구특성 효과를 뺀 문항 간 상관에서 추출): "
                    + ", ".join(f"F{i + 1} {lab}" for i, lab in enumerate(labels)))
+        out.append("S1~S8 은 통계청 사회조사, T1~T8 은 사회통합실태조사 원자료에서 같은 방식으로 뽑은 요인이다(F 와는 서로 다른 축).")
     out.append("")
     for q in survey["questions"]:
         if q.get("type") not in ("likert", "single", "multi"):
             continue
         opts = [str(x) for x in (q.get("scale", {}).get("labels", {}) or {}).values()] or \
                [o["label"] for o in q.get("options", [])]
-        hits = P.search(q.get("text", ""), opts, k)
+        hits = P.search(q.get("text", ""), opts, k * 12)
         out.append(f"[{q['id']}] {q.get('text', '')}")
         if not hits:
             out.append("  (비슷한 실측 문항 없음: 일반 지식으로 정하고 basis 에 그렇게 적는다)")
+        # 같은 문항의 여러 회차는 한 묶음: 최근 2회차를 자세히, 그 앞은 전체 % 추세 한 줄
+        groups, order = {}, []
         for s, it in hits:
-            out.append(describe(it) + f"\n    유사도 {s:.2f} | 보기 순서: {_order_note(opts, it['o'])}")
+            key = (it["src"], it.get("var") or it["t"], tuple(it["o"]))
+            if key not in groups:
+                if len(order) >= k:
+                    continue
+                groups[key] = []; order.append(key)
+            groups[key].append((s, it))
+        for key in order:
+            g = sorted(groups[key], key=lambda x: -x[1]["y"])
+            for s, it in g[:2]:
+                out.append(describe(it) + f"\n    유사도 {s:.2f} | 보기 순서: {_order_note(opts, it['o'])}")
+            if len(g) > 2:
+                tr = " → ".join(f"{it['y']} " + "/".join(str(round(100 * v / sum(overall(it)))) for v in overall(it))
+                                for _, it in sorted(g[2:], key=lambda x: x[1]["y"]))
+                out.append(f"    같은 문항 그 앞 회차 전체 %: {tr}")
         out.append("")
     return "\n".join(out)

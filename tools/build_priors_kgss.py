@@ -109,7 +109,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("sav")
     ap.add_argument("items")
-    ap.add_argument("--kosis")
+    ap.add_argument("--kosis", help="예전 형식(통계청 2023 성별·연령) 참고 자료 파일")
+    ap.add_argument("--kosis-json", help="build_priors_kosis.py 가 만든 KOSIS 항목(JSON). 주면 --kosis 대신 쓴다")
+    ap.add_argument("--kosis-factors", help="MDIS 원자료에서 구한 공통 성향 부하 {\"S\": {...}, \"T\": {...}}")
     ap.add_argument("--out", default=str(Path(__file__).resolve().parents[1] / "kosensus" / "data" / "priors_kr.json.xz"))
     ap.add_argument("--exclude")
     ap.add_argument("--factors", action="store_true", help="문항별 공통 성향 부하(fl, 8개)를 넣는다")
@@ -180,14 +182,25 @@ def main():
                 rec["fl"] = [round(float(z), 2) for z in fl[v]]
             if rec["all"] and len(rec["sex"]) == 2:
                 out.append(rec)
-    if a.kosis:
+    if a.kosis_json:
+        kos = json.loads(Path(a.kosis_json).read_text(encoding="utf-8"))
+        if a.kosis_factors:
+            spaces = json.loads(Path(a.kosis_factors).read_text(encoding="utf-8"))  # {"S": {var: [8]}, "T": {...}}
+            for it in kos:
+                for pre, table in spaces.items():
+                    if it["var"] in table:
+                        it["fl2"] = {f"{pre}{i + 1}": z for i, z in enumerate(table[it["var"]]) if abs(z) >= 0.05}
+    elif a.kosis:
         old = json.loads(lzma.decompress(Path(a.kosis).read_bytes()).decode("utf-8"))
         kos = [it for it in old["items"] if it["src"] != "KGSS"]
+    else:
+        kos = []
+    if kos:
         if ex:
             keep = []
             for it in kos:
                 tv = ngram_vec(it["t"])
-                if any(cosine(tv, et) >= 0.8 and it["y"] >= ey for et, _, ey in ex):
+                if any((ev_ == it.get("var") or cosine(tv, et) >= 0.8) and it["y"] >= ey for et, ev_, ey in ex):
                     dropped += 1
                     continue
                 keep.append(it)
@@ -196,8 +209,9 @@ def main():
     if a.dump_loadings and fl:
         Path(a.dump_loadings).write_text(json.dumps({v: [float(z) for z in l] for v, l in fl.items()}), encoding="utf-8")
     data = {"version": 3, "factor_labels": FACTOR_LABELS if fl else [],
-            "citation": {"KGSS": "김지범 외. 한국종합사회조사(KGSS) 2003-2025 누적자료(public v2). 성균관대학교 동아시아학술원 서베이리서치센터. https://kgss.skku.edu",
+            "citation": {"사회통합실태조사": "한국행정연구원. 사회통합실태조사. 국가통계포털(KOSIS, kosis.kr).", "KGSS": "김지범 외. 한국종합사회조사(KGSS) 2003-2025 누적자료(public v2). 성균관대학교 동아시아학술원 서베이리서치센터. https://kgss.skku.edu",
                          "통계청 사회조사": "통계청. 사회조사. 국가통계포털(KOSIS, kosis.kr)."},
+            "factor_spaces": {"F": "KGSS", "S": "통계청 사회조사(MDIS 원자료)", "T": "사회통합실태조사(MDIS 원자료)"},
             "note": "문항 x 조사연도별 전체·성별·연령대·학력별 응답 비율(가중, 무응답 제외)과 문항별 공통 성향 부하(fl). 원자료 아님.",
             "items": out}
     p = Path(a.out)

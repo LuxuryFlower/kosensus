@@ -100,8 +100,8 @@ def validate(survey: dict) -> list[str]:
                 errs.append(f"{where} drivers 속성 '{d.get('attribute')}' 은 쓸 수 없음 ({sorted(PERSONA_ATTRS)})")
         fl = r.get("factor_loadings") or {}
         for k, v in fl.items():
-            if k not in factors and not re.fullmatch(r"F[1-8]", str(k)):
-                errs.append(f"{where} factor_loadings 의 '{k}' 는 latent_factors 에도 없고 F1~F8 도 아님")
+            if k not in factors and not re.fullmatch(r"[FST][1-8]", str(k)):
+                errs.append(f"{where} factor_loadings 의 '{k}' 는 latent_factors 에도 없고 F1~F8·S1~S8·T1~T8 도 아님")
             try:
                 if abs(float(v)) > 0.95:
                     errs.append(f"{where} factor_loadings 값은 -0.95~0.95 (상관 단위)")

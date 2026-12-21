@@ -251,6 +251,19 @@ class FactorAndGroupTargetTest(unittest.TestCase):
         self.assertLess(r13, -0.18)
         self.assertAlmostEqual(float((ans["Q1"] == 3).mean()), 0.3, delta=0.01)
 
+    def test_builtin_factor_spaces_are_separate(self):
+        mk = lambda qid, f: {"id": qid, "type": "likert", "text": "t", "section": "S", "scale": AGREE,  # noqa: E731
+                             "rubric": {"target": {"1": 0.1, "2": 0.25, "3": 0.3, "4": 0.25, "5": 0.1},
+                                        "factor_loadings": {f: 0.7},
+                                        "no_group_diff": {"sex": "x", "age_band": "x", "edu3": "x"}}}
+        s = survey([mk("Q1", "F1"), mk("Q2", "S1"), mk("Q3", "T1"), mk("Q4", "S1")])
+        self.assertEqual(validate(s), [])
+        ans, w, people = run(s, {"province": ["세종"]})
+        r = lambda a, b: np.corrcoef(ans[a], ans[b])[0, 1]  # noqa: E731
+        self.assertLess(abs(r("Q1", "Q2")), 0.05)
+        self.assertLess(abs(r("Q2", "Q3")), 0.05)
+        self.assertGreater(r("Q2", "Q4"), 0.3)
+
     def test_group_targets_likert_and_single(self):
         q1 = {"id": "Q1", "type": "likert", "text": "t", "section": "S", "scale": AGREE,
               "rubric": {"target": {"1": 0.2, "2": 0.2, "3": 0.2, "4": 0.2, "5": 0.2},
