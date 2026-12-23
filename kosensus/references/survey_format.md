@@ -7,9 +7,9 @@
   "title": "생활 속 AI 서비스 이용 인식 조사",
   "source_file": "04_questionnaire.pdf",
   "intro": "응답자가 읽는 안내문·설명 상자의 핵심(규칙을 정할 때 참고)",
-  "sections": [{"id": "S1", "title": "Ⅰ. 기후변화와 자연재해에 대한 인식"}],
+  "sections": [{"id": "S1", "title": "Ⅰ. AI 서비스 이용"}],
   "latent_factors": [
-    {"id": "concern", "label": "기후위기 우려",
+    {"id": "concern", "label": "신기술 우려",
      "drivers": [{"attribute": "age_band", "weights": {"20대": 0.2, "70대 이상": -0.1}}]}
   ],
   "questions": [ ... ]
