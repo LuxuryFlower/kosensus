@@ -16,6 +16,7 @@ from collections import OrderedDict
 import numpy as np
 
 import confidence
+import population
 from stats import group_stats, stat_question  # noqa: F401
 
 ATTR_LABEL = {"sex": "성별", "age_band": "연령대", "province": "시도", "region_group": "권역",
@@ -187,6 +188,28 @@ def bar_chart(items: list[tuple[str, int, float]], peak: float | None = None) ->
 def section_head(number: str, title: str, lead: str) -> str:
     return (f'<p class="doc-label">{number} / {esc(title)}</p><h2>{esc(title)}</h2>'
             f'<p class="doc-summary-lead">{esc(lead)}</p>')
+
+
+def _year_note(survey, ans, w, people, stats, by, quotas) -> str:
+    """기준 연도 설명과, 인구만 2024 로 되돌렸을 때 보기 비율이 얼마나 다른지."""
+    if not by:
+        return "페르소나 원본(2024년 말 인구 구성)을 그대로 썼습니다."
+    d = population.info(by)
+    txt = f"인구 비율: {esc(d['label'])}, {esc(d['source'])}."
+    if quotas or by == population.YEARS[0]:
+        return txt
+    one, gaps = np.ones(people.n), []
+    for q in survey["questions"]:
+        if q["type"] == "likert" and stats[q["id"]].get("wn"):
+            a, b = stats[q["id"]], stat_question(q, ans, one)
+            gaps.append(max(abs(a["dist"][p] / a["wn"] - b["dist"][p] / b["wn"]) for p in a["points"]))
+        elif q["type"] in ("single", "multi") and stats[q["id"]].get("answered"):
+            a, b = stats[q["id"]]["props"], stat_question(q, ans, one)["props"]
+            gaps.append(max(abs(a[c]["p"] - b[c]["p"]) for c in a))
+    if gaps:
+        txt += (f" 같은 응답을 2024년 말 인구로 집계한 것과 견주면 문항별로 가장 많이 달라진 보기가 평균 {100 * sum(gaps) / len(gaps):.2f}%p, "
+                f"최대 {100 * max(gaps):.2f}%p 다릅니다.")
+    return txt
 
 
 def confidence_line(q: dict, st: dict, c: dict | None) -> str:
@@ -471,7 +494,7 @@ def build_html(res: dict, notes: dict | None = None) -> str:
     snotes = notes.get("sections", {})
     title = survey.get("title") or "설문"
     mode = filt.get("mode", "general")
-    mode_txt = "전문가(직업명 근사)" if mode == "expert" else "일반인(성인)"
+    mode_txt = "질문지 대상 직업(직업명으로 근사)" if mode == "expert" else "일반 성인"
     date = meta.get("created", "")[:10]
 
     def cond_text():
@@ -498,15 +521,18 @@ def build_html(res: dict, notes: dict | None = None) -> str:
     push('<div class="pr-warn"><strong>가상 응답 보고서입니다</strong>'
          '통계청 분포에 맞춘 합성 페르소나에 Claude 가 문항별로 정한 응답 규칙을 적용해 만든 결과입니다. '
          '실제 조사를 대신할 수 없으며 논문·정책의 근거 자료로 쓰면 안 됩니다. 문항 점검, 응답 분포 예상, 분석 계획 수립 같은 예비조사 용도로 쓰세요.'
-         + (" 전문가 모드는 직업명이 비슷한 페르소나로 근사한 것이라 실제 전문가 집단과 소속·경력 구성이 다를 수 있습니다." if mode == "expert" else "")
+         + (" 응답자는 직업명이 비슷한 페르소나로 근사한 것이라 실제 그 직업 집단과 소속·경력 구성이 다를 수 있습니다." if mode == "expert" else "")
          + "</div>")
     quotas = filt.get("quotas") or []
+    weighted = not np.allclose(w, w[0])
+    by = meta.get("base_year")
     how = "조건 해당자 전원 응답(전수)" if CENSUS else "무작위 추출 표본"
     if quotas:
         how += ", 직군 할당 비율에 맞춘 가중치 적용"
     design = [("조사 방법", f"합성 페르소나 가상 응답 시뮬레이션 — {how}"),
               ("조사 대상", esc(target)),
               ("응답자 유형", esc(mode_txt)),
+              ("기준 연도", f"{by}년. 인구는 {population.info(by)['label']} 비율, 참고한 실제 조사와 사건은 {by}년까지" if by else "2024년(페르소나 원본)"),
               ("응답자 수", f"{meta['n']:,}명" + (" (조건에 맞는 페르소나 전원)" if CENSUS else f" (조건에 맞는 페르소나 {meta['pool_n']:,}명 중)")),
               ("문항 수", f"{len(survey['questions'])}개"),
               ("조사 일시", esc(meta.get("created", "")))]
@@ -519,7 +545,7 @@ def build_html(res: dict, notes: dict | None = None) -> str:
     push("<h3>조사 설계</h3>" + dl(design), "gap")
     push("<h3>응답자 특성</h3>" + base_note("전체 응답자", meta["n"], "단일 응답", "%"), "gap keep")
     axes = (["quota"] if quotas else []) + PROFILE_AXES
-    has_filter = any(k not in ("mode", "expert_label", "note") and v for k, v in filt.items())
+    has_filter = any(k not in ("mode", "expert_label", "note", "base_year") and v for k, v in filt.items())
     pool_dist = meta.get("pool_dist") or {}
     for i, axis in enumerate(axes):
         codes, values = people.attr(axis)
@@ -538,11 +564,11 @@ def build_html(res: dict, notes: dict | None = None) -> str:
         if i == MAIN_PROFILE_AXES + (1 if axes[0] == "quota" else 0):
             push("<h3>배경 변수</h3>", "gap keep")
         n = people.n
-        chart = bar_chart([(str(v), k, wshare[v] if (quotas and v in wshare) else k / n) for v, k in items])
+        chart = bar_chart([(str(v), k, wshare[v] if (weighted and v in wshare) else k / n) for v, k in items])
         push(f'<figure class="pr-chart-card"><figcaption>{ATTR_LABEL.get(axis, axis)}</figcaption>{chart}</figure>')
         pdist = pool_dist.get(axis)
         if pdist and has_filter:  # 조건이 없으면 응답자 = 전국이라 비교표가 같은 숫자
-            trs = "".join(f"<tr><td>{esc(v)}</td><td>{pct(wshare[v] if quotas else k / n)}</td><td>{pct(pdist.get(str(v), 0))}</td></tr>"
+            trs = "".join(f"<tr><td>{esc(v)}</td><td>{pct(wshare[v] if weighted else k / n)}</td><td>{pct(pdist.get(str(v), 0))}</td></tr>"
                           for v, k in items if v != "그 외")
             push(f'<table class="pr-report-table"><caption>{ATTR_LABEL.get(axis, axis)} · 응답자 대비 전국 성인</caption>'
                  f"<thead><tr><th>구분</th><th>응답자</th><th>전국 성인(100만 명)</th></tr></thead><tbody>{trs}</tbody></table>")
@@ -642,7 +668,7 @@ def build_html(res: dict, notes: dict | None = None) -> str:
         ("낮은 N", "표에서 흐리게 표시된 행은 응답자가 30명 미만이라 해석에 주의가 필요합니다."),
         ("가상 응답", "합성 페르소나에 응답 규칙을 적용해 계산한 응답입니다. 실제 사람의 응답이 아닙니다."),
         ("전수 응답", "조건에 맞는 페르소나 전원이 응답합니다. 모든 항목을 '전체'로 두면 통계청 분포에 맞춘 만 19세 이상 성인 100만 명입니다."),
-        ("가중치", "직군 할당을 쓴 전문가 조사는 할당 비율에 맞게 집단별 가중치를 줍니다. 비율·평균은 가중 결과이고 N은 실제 인원입니다."),
+        ("가중치", "페르소나 한 사람을 몇 명으로 셀지 정한 값입니다. 기준 연도의 성별·연령(자료가 있으면 시도) 인구 비율에 맞추고, 직군 할당이 있으면 할당 비율도 맞춥니다. 비율·평균은 가중 결과이고 N은 페르소나 수입니다."),
     ]), "gap")
     push("<h3>방법론</h3>" + dl([
         ("응답자", (f"조건에 맞는 페르소나 {meta['n']:,}명 전원" if CENSUS else
@@ -652,6 +678,7 @@ def build_html(res: dict, notes: dict | None = None) -> str:
         ("오차", "조건 해당자 전원이 응답한 전수 결과라 표본오차가 없습니다. 결과의 불확실성은 응답 규칙(추정)에서 옵니다." if CENSUS
          else "95% 정규근사 신뢰구간. 가상 표본 안의 흔들림만 나타내며 실제 모집단 추정 오차가 아닙니다."),
         ("예상 오차", "문항 아래의 90% 범위는 실제 조사 자료로 정했습니다. 같은 질문은 이전 조사와 다음 조사의 차이, 비슷한 질문은 정답을 가린 시험의 오차에서 구했습니다. 전국 성인 전체 비율에만 해당하고 집단별 값에는 적용되지 않습니다."),
+        ("기준 연도", _year_note(survey, ans, w, people, stats, by, bool(quotas))),
         ("집단 차이 표시", "척도 평균 0.3점 이상, 선택 비율 10%p 이상 차이 나는 집단 비교만 03 장에 싣습니다(유의성 검정 아님)."),
         ("한계", "응답 규칙은 공개 통계와 상식에 기댄 추정입니다. 페르소나는 만 19세 이상 일반 성인 합성 인구로, 소속·경력·담당 업무 정보가 없습니다."),
         ("데이터 출처", f'{DATA_SOURCE}, <a href="https://huggingface.co/datasets/nvidia/Nemotron-Personas-Korea">huggingface.co/datasets/nvidia/Nemotron-Personas-Korea</a>'),

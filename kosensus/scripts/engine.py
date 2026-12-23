@@ -363,13 +363,15 @@ def _target(r: dict, codes: list[str]):
     return p / p.sum() if p.sum() > 0 else None
 
 
-def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray | None = None) -> dict:
+def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray | None = None,
+                 fit_w: dict | None = None) -> dict:
     """{문항 id: 응답 배열} (+ 주관식은 '<id>__ex' 예시 번호).
 
     rubric.target(보기별 비율)이 있으면 전체 응답 비율을 그 값에 맞추고,
     drivers·latent 는 누가 어느 쪽으로 답하는지(집단 차이)만 정한다.
+    fit_w: {문항 id: 가중치} 규칙을 맞출 때만 다른 가중치를 쓸 문항(조사 연도의 인구).
     """
-    w = np.ones(people.n) if w is None else np.asarray(w, dtype=np.float64)
+    base_w = np.ones(people.n) if w is None else np.asarray(w, dtype=np.float64)
     errs = validate(survey)
     if errs:
         raise ValueError("설문 정의 오류:\n- " + "\n- ".join(errs))
@@ -388,6 +390,7 @@ def simulate_all(survey: dict, people: PersonaArrays, seed: int, w: np.ndarray |
     for qi, q in enumerate(survey["questions"]):
         r = q["rubric"]
         t = q["type"]
+        w = (fit_w or {}).get(q["id"], base_w)
         rng = np.random.default_rng([seed, qi])
         asked = A.asked(q, n)
         na = rng.random(n) < float(r.get("nonresponse_rate", 0.0))

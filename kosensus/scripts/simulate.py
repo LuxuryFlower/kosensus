@@ -88,6 +88,9 @@ def validate(survey: dict) -> list[str]:
             errs.append(f"{where} rubric 없음")
             seen.add(qid)
             continue
+        ty = r.get("target_year")
+        if ty is not None and not (isinstance(ty, int) and 1990 <= ty <= 2100):
+            errs.append(f"{where} rubric.target_year 는 연도(정수)")
         cond = q.get("ask_if")
         for c in (cond.get("all") if cond and "all" in cond else [cond] if cond else []):
             if c.get("question") not in seen:

@@ -43,10 +43,10 @@ def cosine(a: dict, b: dict) -> float:
 
 
 class Priors:
-    def __init__(self, path: str | Path | None = None):
+    def __init__(self, path: str | Path | None = None, max_year: int | None = None):
         p = Path(path) if path else DEFAULT
         self.data = json.loads(lzma.decompress(p.read_bytes()).decode("utf-8"))
-        self.items = self.data["items"]
+        self.items = [it for it in self.data["items"] if max_year is None or it["y"] <= max_year]
         self.idf, self.vecs = self._index([it["t"] for it in self.items])
         self.oidf, self.ovecs = self._index([" ".join(it["o"]) for it in self.items])
 
@@ -158,8 +158,8 @@ def _order_note(q_opts: list, p_opts: list) -> str:
     return "보기가 다름(값을 그대로 옮기지 말 것: 방향·크기만 참고)"
 
 
-def report(survey: dict, path=None, k: int = 6) -> str:
-    P = Priors(path)
+def report(survey: dict, path=None, k: int = 6, year: int | None = None) -> str:
+    P = Priors(path, year)
     out = ["실측 근거(비슷한 실제 설문 문항). 같은 문항의 과거 회차가 있으면 가장 최근 회차의 전체·집단별 비율을 그대로 쓰고(추세를 더 늘리지 않는다),",
            "공통 성향 부하는 작은 값까지 모두 옮긴다. 같은 문항이 없으면 성별·연령·학력 차이의 방향과 크기를 정할 때 참고한다. 유사도가 낮으면(0.3 미만) 주제만 비슷한 문항이다.",
            "출처: " + "; ".join(P.data["citation"].values())]

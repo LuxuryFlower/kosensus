@@ -28,9 +28,10 @@ import numpy as np  # noqa: E402
 import report as rep  # noqa: E402
 from engine import PersonaArrays, select_np, simulate_all  # noqa: E402
 from stats import group_stats, stat_question  # noqa: E402
+import population as pop
 import selector as sel  # noqa: E402
 
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 
 
 def _load(path):
@@ -85,14 +86,14 @@ def cmd_validate(a):
     print("OK: 설문 정의에 문제 없음")
 
 
-def _pool_dist(pool) -> dict:
+def _pool_dist(pool, year) -> dict:
     """전국(100만 명) 분포. 보고서의 '응답자 대비 전국 성인' 비교용."""
-    allidx = np.arange(pool.n)
+    pw = pop.pool_weights(pool, year)
     out = {}
     for key in ("sex", "age_band", "region_group", "education_level", "occupation_group",
                 "family_group", "marital_status"):
         col = np.frombuffer(pool.cols[key], dtype=np.uint16 if pool.cols[key].typecode == "H" else np.uint8)
-        cnt = np.bincount(col[allidx], minlength=len(pool.values[key]))
+        cnt = np.bincount(col, weights=pw, minlength=len(pool.values[key]))
         out[key] = {v: float(cnt[i]) / pool.n for i, v in enumerate(pool.values[key])}
     return out
 
@@ -132,31 +133,36 @@ def cmd_run(a):
         idx = np.sort(rng.choice(idx, size=a.n, replace=False))
     people = PersonaArrays(pool, idx)
     quotas = filters.get("quotas") or []
-    w = people.set_quotas(quotas) if quotas else np.ones(people.n)
+    year = pop.base_year(filters)
+    survey["year"] = year  # 보고서의 예상 오차도 같은 연도를 기준으로 본다
+    w = pop.respondent_weights(people, year, quotas)
     if quotas:  # 어느 할당에도 들지 않는 사람은 뺀다
         keep = w > 0
         idx = idx[keep]
         people = PersonaArrays(pool, idx)
-        w = people.set_quotas(quotas)
-    answers = simulate_all(survey, people, a.seed, w)
+        w = pop.respondent_weights(people, year, quotas)
+    answers = simulate_all(survey, people, a.seed, w, pop.fit_weights(survey, people, year, quotas))
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(out / "answers.npz", idx=idx.astype(np.int32), w=w,
                         **{"a_" + k: v for k, v in answers.items()})
     meta = {"version": VERSION, "seed": a.seed, "n": int(people.n), "pool_n": int(pool_n), "census": census,
-            "pool_dist": _pool_dist(pool), "created": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
+            "base_year": year, "pool_dist": _pool_dist(pool, year), "created": dt.datetime.now().strftime("%Y-%m-%d %H:%M"),
             "breakdown": [b for b in (a.breakdown or "").split(",") if b] or None}
     (out / "results.json").write_text(json.dumps({"meta": meta, "filters": filters, "survey": survey},
                                                  ensure_ascii=False), encoding="utf-8")
     for qi, qt in enumerate(quotas):
         print(f"  할당 {qt.get('label')}: {int((people.codes['quota'] == qi).sum()):,}명, 목표 비율 {float(qt['share']) * 100:.0f}% (가중치로 맞춤)")
     kind = "전원(전수)" if census else f"{pool_n:,}명 중 무작위"
+    print(f"기준 연도 {year} (인구: {pop.info(year)['label']})")
     print(f"OK: {people.n:,}명 가상 응답 생성 [{kind}], {time.time() - t0:.1f}초 -> {out / 'results.json'}")
 
 
 def cmd_priors(a):
     import priors
-    print(priors.report(_load(a.survey), a.file, a.k))
+    year = a.year or pop.base_year(_load(a.filters))
+    print(f"기준 연도 {year}: 그 뒤에 나온 조사는 빼고 찾았습니다.\n")
+    print(priors.report(_load(a.survey), a.file, a.k, year))
 
 
 def cmd_check(a):
@@ -167,12 +173,15 @@ def cmd_check(a):
         print("설문 정의 오류:\n- " + "\n- ".join(errs))
         sys.exit(1)
     pool = PersonaPool()
-    idx = select_np(pool, _load(a.filters) if a.filters else {})
+    filters = _load(a.filters) if a.filters else {}
+    idx = select_np(pool, filters)
     rng = np.random.default_rng([a.seed, 7])
     if len(idx) > a.n:
         idx = np.sort(rng.choice(idx, size=a.n, replace=False))
     people = PersonaArrays(pool, idx)
-    ans = simulate_all(survey, people, a.seed)
+    year = pop.base_year(filters)
+    pw = pop.respondent_weights(people, year)
+    ans = simulate_all(survey, people, a.seed, pw, pop.fit_weights(survey, people, year))
     sc, sv = people.attr("sex")
     ac, av = people.attr("age_band")
     ec, ev = people.attr("edu3")
@@ -190,9 +199,9 @@ def cmd_check(a):
             codes = [int(o["code"]) for o in q["options"]]
 
         def dist(m):
-            v = x[m]
-            v = v[np.isin(v, codes)]
-            return [float((v == c).mean()) if len(v) else 0.0 for c in codes]
+            m = m & np.isin(x, codes)
+            tot = pw[m].sum()
+            return [float(pw[m & (x == c)].sum() / tot) if tot else 0.0 for c in codes]
         allm = np.ones(len(x), dtype=bool)
         d = dist(allm)
         t = (q.get("rubric") or {}).get("target")
@@ -381,6 +390,8 @@ def main(argv=None):
     s = sub.add_parser("priors", help="비슷한 실제 설문 문항의 성별·연령별 응답(규칙 근거)")
     s.add_argument("--survey", required=True)
     s.add_argument("--k", type=int, default=5)
+    s.add_argument("--filters", help="기준 연도(base_year)를 읽을 조건 파일")
+    s.add_argument("--year", type=int, help="기준 연도 직접 지정(그 뒤 조사는 보지 않음)")
     s.add_argument("--file", help="다른 실측 자료 파일(기본: data/priors_kr.json.xz)")
     s.set_defaults(fn=cmd_priors)
     s = sub.add_parser("check", help="10만 명으로 빠르게 돌려 의도대로 나오는지 확인")

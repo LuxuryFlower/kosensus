@@ -26,8 +26,8 @@ def _opts(q):
 
 def assess(survey: dict, national: bool = True, priors: Priors | None = None) -> dict:
     """문항 id -> {level, q, why}"""
-    P = priors or Priors()
     year = int(survey.get("year") or dt.date.today().year)
+    P = priors or Priors(max_year=year)
     out = {}
     for q in survey["questions"]:
         if q["type"] not in ("likert", "single") or q.get("ask_if"):

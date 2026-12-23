@@ -31,7 +31,7 @@ AGE_BANDS = ["20대", "30대", "40대", "50대", "60대", "70대 이상"]  # 20�
 LIST_FILTERS = ["sex", "age_band", "province", "region_group", "occupation_group",
                 "education_level", "marital_status", "family_group"]
 FILTER_KEYS = set(LIST_FILTERS) | {"age_min", "age_max", "occupation_keywords",
-                                   "occupation_exclude", "mode", "expert_label", "note", "quotas"}
+                                   "occupation_exclude", "mode", "base_year", "expert_label", "note", "quotas"}
 
 
 def age_band(age: int) -> str:
@@ -81,11 +81,16 @@ class PersonaPool:
             for qt in quotas:
                 if not qt.get("occupation_keywords") and not qt.get("occupation_group"):
                     errors.append(f"quota '{qt.get('label')}' 에 occupation_keywords 또는 occupation_group 필요")
+        by = (filters or {}).get("base_year")
+        if by is not None:
+            from population import YEARS
+            if by not in YEARS:
+                errors.append(f"base_year 는 {YEARS} 중 하나")
         mode = (filters or {}).get("mode", "general")
         if mode not in ("general", "expert"):
             errors.append("mode 는 general(일반인) 또는 expert(전문가) 중 하나")
         if mode == "expert" and not (filters.get("occupation_keywords") or filters.get("occupation_group")):
-            errors.append("전문가 모드는 occupation_keywords 또는 occupation_group 이 필요함")
+            errors.append("대상 직업만(mode=expert)은 occupation_keywords 또는 occupation_group 이 필요함")
         return errors
 
     def select(self, filters: dict) -> list[int]:

@@ -82,7 +82,7 @@ class SelectorTest(unittest.TestCase):
     def test_form_has_all_groups_with_default_all(self):
         import selector
         form = selector.build_form(POOL)
-        for name in ("응답자유형", "지역", "성별", "혼인상태", "연령대", "학력", "직업군", "가구형태"):
+        for name in ("기준연도", "대상직업", "지역", "성별", "혼인상태", "연령대", "학력", "직업군", "가구형태"):
             self.assertIn(f'data-name="{name}"', form)
         self.assertNotIn("표본수", form)
         self.assertGreaterEqual(form.count('data-value="전체" aria-pressed="true"'), 7)
@@ -100,10 +100,50 @@ class SelectorTest(unittest.TestCase):
         self.assertEqual(f["occupation_group"], ["IT/데이터/정보통신", "사무/행정/회계/기획"])
         self.assertEqual(POOL.check_filters({k: v for k, v in f.items() if k != "mode"}), [])
 
+    def test_parse_year_and_job(self):
+        import selector
+        f = selector.parse_answer("설문 응답자 details — 기준연도: 2025 · 대상직업: 질문지 대상 직업만 · 성별: 여자")
+        self.assertEqual((f["base_year"], f["mode"], f["sex"]), (2025, "expert", ["여자"]))
+        self.assertTrue(POOL.check_filters({"base_year": 2019}))
+        form = selector.build_form(POOL)
+        for name in ("기준연도", "대상직업", "고르는 방법"):
+            self.assertIn(name, form)
+
+    def test_population_weights(self):
+        import population as P
+        ab, sx, age = (P._col(POOL, k) for k in ("age_band", "sex", "age"))
+        self.assertTrue((P.pool_weights(POOL, 2024) == 1).all())
+        for y in (2025, 2026):
+            w, d = P.pool_weights(POOL, y), P.info(y)["sex_age"]
+            tot = sum(map(sum, d.values()))
+            a = age >= 20
+            for si, s in enumerate(POOL.values["sex"]):
+                for ai in range(6):
+                    got = w[a & (sx == si) & (ab == ai)].sum() / w[a].sum()
+                    self.assertAlmostEqual(got, d[s][ai] / tot, places=5)
+
+    def test_target_year_lets_population_shift_result(self):
+        import population as P
+        q = {"id": "Q", "section": "S", "type": "single", "text": "t",
+             "options": [{"code": 1, "label": "a"}, {"code": 2, "label": "b"}],
+             "rubric": {"target": {"1": 0.5, "2": 0.5},
+                        "drivers": [{"attribute": "age_band", "option_weights": {"70대 이상": {"1": 4}}}]}}
+        people = PersonaArrays(POOL, np.arange(POOL.n))
+        w = P.respondent_weights(people, 2026)
+        share = lambda s: float(w[simulate_all(s, people, 1, w, P.fit_weights(s, people, 2026))["Q"] == 1].sum() / w.sum())  # noqa: E731
+        s = survey([q])
+        self.assertAlmostEqual(share(s), 0.5, places=2)
+        q["rubric"]["target_year"] = 2024
+        self.assertGreater(share(s), 0.505)
+
+    def test_priors_respect_base_year(self):
+        from priors import Priors
+        self.assertLessEqual(max(i["y"] for i in Priors(max_year=2024).items), 2024)
+
     def test_parse_all_defaults(self):
         import selector
         f = selector.parse_answer("지역: 전국 전체 · 성별: 전체 · 혼인상태: 전체")
-        self.assertEqual(f, {"mode": "general"})
+        self.assertEqual(f, {"mode": "general", "base_year": 2026})
         self.assertEqual(len(select_np(POOL, f)), 1_000_000)
 
 
