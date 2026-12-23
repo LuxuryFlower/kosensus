@@ -415,7 +415,7 @@ class CliTest(unittest.TestCase):
                                   "--out", d], check=True, capture_output=True)
             out = Path(d) / "r.html"
             subprocess.run(cli + ["report", "--results", str(Path(d) / "results.json"),
-                                  "--notes", str(ex / "ai_service_notes.json"), "--out", str(out)],
+                                  "--stats", "--notes", str(ex / "ai_service_notes.json"), "--out", str(out)],
                            check=True, capture_output=True)
             html = out.read_text(encoding="utf-8")
             self.assertIn("실제 응답이 아닌 가상 응답", html)
@@ -426,6 +426,42 @@ class CliTest(unittest.TestCase):
             self.assertIn("[Base: 전체 응답자, N=185,228", html)
             self.assertIn("조건에 맞는 페르소나 전원", html)
             self.assertIn("분기 해당자(문1 ①②③ 응답자)", html)
+
+
+class ReasonsTest(unittest.TestCase):
+    def setUp(self):
+        import reasons
+        self.r = reasons
+        self.info = {"Q1": {1: {"label": "예", "p": 0.6, "n": 60, "traits": [("여자", 0.7, 0.5)], "related": [], "people": [0, 1]},
+                            2: {"label": "아니오", "p": 0.4, "n": 40, "traits": [], "related": [], "people": [2]}}}
+        self.ok = ("# 메모\nQ1|1|여자가 70%로 많고 자주 겪는 일이기 때문이다.|미리 준비하는 편이 낫다고 여긴다.|\"작년에 겪고 나서 생각이 바뀌었어요.|\"미리 해 두면 마음이 편합니다, 정말로요.\n"
+                   "Q1|2|지금까지 불편을 겪은 일이 한 번도 없었다.|비용에 견줘 얻는 것이 적다고 본다.|\"저는 아직 필요를 느낀 적이 없습니다.")
+
+    def errs(self, text):
+        return " / ".join(self.r.check(self.info, self.r.parse(text)))
+
+    def test_check(self):
+        self.assertEqual(self.errs(self.ok), "")
+        self.assertIn("Q1 2", self.errs(self.ok.split("\nQ1|2")[0]))            # 빠진 보기
+        self.assertIn("33%", self.errs(self.ok.replace("70%", "33%")))           # 재료에 없는 숫자
+        self.assertTrue(self.errs(self.ok.replace("비용에 견줘 얻는 것이 적다고 본다.", "미리 준비하는 편이 낫다고 여긴다.")))  # 되풀이
+
+    def test_example_reason_report(self):
+        ex = ROOT / "examples"
+        with tempfile.TemporaryDirectory() as d:
+            cli = [sys.executable, str(SCRIPTS / "kosensus.py")]
+            res, out = str(Path(d) / "results.json"), Path(d) / "r.html"
+            subprocess.run(cli + ["run", "--survey", str(ex / "ai_service_survey.json"), "--filters", str(ex / "filters_general.json"),
+                                  "--seed", "1", "--out", d], check=True, capture_output=True)
+            subprocess.run(cli + ["reasons", "--results", res, "--check", str(ex / "ai_service_reasons.txt")], check=True, capture_output=True)
+            subprocess.run(cli + ["report", "--results", res, "--reasons", str(ex / "ai_service_reasons.txt"), "--out", str(out)],
+                           check=True, capture_output=True)
+            html = out.read_text(encoding="utf-8")
+            self.assertEqual(html.count('class="rs-card"'), html.count('class="rs-why"'))   # 이유 없는 보기 없음
+            for t in ("실제 사람의 답이 아닙니다", "AI가 쓴 글", "Nemotron-Personas-Korea", "02 / 문항별 결과와 이유", "딸이 깔아 줬는데"):
+                self.assertIn(t, html)
+            for t in ("표준편차", "신뢰구간", "교차 분석표"):
+                self.assertNotIn(t, html)
 
 
 class SafetyTest(unittest.TestCase):

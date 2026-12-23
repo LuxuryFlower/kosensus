@@ -9,7 +9,8 @@
   python kosensus.py merge    --surveys a.json b.json --out survey.json # 따로 두 번 쓴 규칙을 평균(흔들림 줄이기)
   python kosensus.py run      --survey survey.json --filters f.json --seed 1 --out 결과폴더   # 조건 해당자 전원
   python kosensus.py stats    --results 결과폴더/results.json
-  python kosensus.py report   --results 결과폴더/results.json [--notes notes.json] --out report.html
+  python kosensus.py reasons  --results 결과폴더/results.json --out brief.txt     # 보기별 '왜 골랐나' 재료. --check reasons.txt 로 검사
+  python kosensus.py report   --results 결과폴더/results.json --reasons reasons.txt [--notes notes.json] --out report.html
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from stats import group_stats, stat_question  # noqa: E402
 import population as pop
 import selector as sel  # noqa: E402
 
-VERSION = "0.7.1"
+VERSION = "0.8.0"
 
 
 def _load(path):
@@ -361,10 +362,34 @@ def cmd_export_csv(a):
     print(f"OK: {people.n:,}명 -> {a.out}")
 
 
+def cmd_reasons(a):
+    import reasons
+    res = load_results(a.results)
+    info = reasons.build(res["survey"], res["answers"], res["people"], res["w"], res["meta"]["seed"])
+    if a.check:
+        errs = reasons.check(info, reasons.parse(Path(a.check).read_text(encoding="utf-8")))
+        print("\n".join(errs[:60]) or "OK: 모든 보기에 이유와 목소리가 있음")
+        sys.exit(1 if errs else 0)
+    txt = reasons.brief_text(res["survey"], info, res["people"])
+    if a.out:
+        Path(a.out).write_text(txt, encoding="utf-8")
+        print(f"OK: 보기 {sum(len(v) for v in info.values())}개 재료 -> {a.out}")
+    else:
+        print(txt)
+
+
 def cmd_report(a):
     res = load_results(a.results)
     notes = _load(a.notes) if a.notes else None
-    html = rep.build_html(res, notes)
+    if a.stats:
+        html = rep.build_html(res, notes)
+    else:
+        import reasons
+        why = reasons.parse(Path(a.reasons).read_text(encoding="utf-8")) if a.reasons else {}
+        errs = reasons.check(reasons.build(res["survey"], res["answers"], res["people"], res["w"], res["meta"].get("seed", 0)), why)
+        if errs:
+            print(f"주의: 이유가 없거나 고칠 보기 {len(errs)}개 (reasons --check 로 확인). 이유 없이 비율만 실린 보고서는 내지 않는다.")
+        html = rep.build_reason_html(res, why, notes)
     Path(a.out).write_text(html, encoding="utf-8")
     print(f"OK: 보고서 -> {a.out} ({len(html) // 1024} KB)")
 
@@ -419,8 +444,15 @@ def main(argv=None):
     s.add_argument("--results", required=True)
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_export_csv)
+    s = sub.add_parser("reasons", help="보기별 '왜 골랐나' 재료 출력, --check 로 쓴 이유 검사")
+    s.add_argument("--results", required=True)
+    s.add_argument("--out")
+    s.add_argument("--check", help="reasons.txt")
+    s.set_defaults(fn=cmd_reasons)
     s = sub.add_parser("report", help="HTML 보고서")
     s.add_argument("--results", required=True)
+    s.add_argument("--reasons", help="보기별 이유 reasons.txt (필수로 여긴다)")
+    s.add_argument("--stats", action="store_true", help="예전 통계 중심 보고서(교차표·평균 등)")
     s.add_argument("--notes")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=cmd_report)

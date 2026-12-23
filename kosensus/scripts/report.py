@@ -17,6 +17,7 @@ import numpy as np
 
 import confidence
 import population
+import reasons
 from stats import group_stats, stat_question  # noqa: F401
 
 ATTR_LABEL = {"sex": "성별", "age_band": "연령대", "province": "시도", "region_group": "권역",
@@ -431,12 +432,17 @@ body{margin:0;background:#26282a;color:var(--ink);font:15px/1.6 Pretendard,"Pret
 .pr-warn{padding:14px 16px;background:#fff6e5;border-left:4px solid #D9A441;font-size:.9rem;line-height:1.75;word-break:keep-all}.pr-warn strong{display:block;color:#8b6728}
 .pr-report-question>p{margin:6px 0 0;color:#43463f;font-size:.9rem;line-height:1.75;word-break:keep-all}.pr-report-question>p.pr-base{margin:0 0 9px;color:#6f716c;font-size:.74rem;line-height:1.5}.pr-report-question>p+.pr-chart{margin-top:10px}
 .pr-report-perspective ul{margin:12px 0 0;padding:0;list-style:none}.pr-report-perspective li{margin-top:10px;padding-left:13px;border-left:3px solid #d8d8d2;font-size:.9rem;line-height:1.7}.pr-report-perspective small{display:block;margin-top:2px;color:#858781;font-size:.76rem}
+.rs-card{padding:13px 0 4px;border-top:1px solid var(--line)}.rs-card header{display:flex;align-items:baseline;justify-content:space-between;gap:16px}.rs-card header strong{font-size:.95rem;font-weight:650;line-height:1.5;word-break:keep-all}.rs-card header span{flex-shrink:0;color:#16306E;font-size:1.02rem;font-weight:700;font-variant-numeric:tabular-nums}
+.rs-bar{height:7px;margin:7px 0 9px;background:#edebe8}.rs-bar i{display:block;height:100%;background:#2B5BC7}
+.rs-who{margin:0 0 6px;color:#5f625c;font-size:.8rem;line-height:1.6;word-break:keep-all}
+.rs-why{margin:0;padding-left:18px}.rs-why li{margin:3px 0;color:#2b2e29;font-size:.9rem;line-height:1.7;word-break:keep-all}
+.rs-voice{margin:9px 0 0;padding:8px 14px;background:#f6f7fa}.rs-voice p{margin:0;color:#22251f;font-size:.88rem;line-height:1.7;word-break:keep-all}.rs-voice cite{display:block;margin-top:2px;color:#6f716c;font-size:.75rem;font-style:normal}
 .doc-colophon{padding-top:22px;border-top:1px solid var(--line);color:#9a9c95;font-size:.71rem;line-height:1.75;word-break:keep-all}.doc-colophon p{margin:0 0 6px}.doc-colophon strong{color:#4f524d}.doc-colophon a{color:var(--cobalt)}
 @media (max-width:900px){.report-toolbar{grid-template-columns:1fr auto}.rt-title{display:none}.pr-kpi-grid{grid-template-columns:1fr 1fr}
 .pr-chart-row{grid-template-columns:minmax(70px,110px) 1fr auto}.pr-report-meta div{grid-template-columns:92px minmax(0,1fr)}.pr-report-table{font-size:.7rem}.pr-report-table td:nth-child(2){white-space:normal}.pr-report-table th,.pr-report-table td{padding:4px 5px}.doc-cover-meta{grid-template-columns:1fr}}
 @media print{@page{size:820px 1160px;margin:0}html,body{background:#fff}.report-toolbar,.doc-measure,.no-print{display:none!important}
 .report-viewer{gap:0;padding:0}.doc-page{width:820px;height:1160px;min-height:0;overflow:hidden;box-shadow:none;break-after:page;page-break-after:always}.doc-page:last-child{break-after:auto}
-.doc-page.is-cover,.pr-chart-fill,.pr-chart-track,.pr-kpi,.pr-insight,.pr-practical,.pr-warn,.pr-confidence,.doc-sec,.pr-report-summary>li::before{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
+.doc-page.is-cover,.pr-chart-fill,.pr-chart-track,.pr-kpi,.pr-insight,.pr-practical,.pr-warn,.pr-confidence,.doc-sec,.rs-bar,.rs-bar i,.rs-voice,.pr-report-summary>li::before{-webkit-print-color-adjust:exact;print-color-adjust:exact}}
 """
 
 # 블록 실측 → 지면 채우기 → 꼬리 균형. 기존 DocumentViewer 와 같은 규칙.
@@ -459,12 +465,13 @@ PAGER_JS = r"""
     if(window.innerWidth<900||!(cap>200)){pages=[blocks.map(function(_,i){return i;})];}
     else{var cur=[],used=0;hs.forEach(function(h,i){
         // 제목·절머리 블록은 다음 블록과 떨어지지 않게(고아 제목 방지)
-        var keep=blocks[i].classList.contains('keep')&&i+1<hs.length?hs[i+1]:0;
+        var keep=0;for(var k=i;k+1<hs.length&&blocks[k].classList.contains('keep');k++)keep+=hs[k+1];
         if(cur.length&&used+h+keep>cap){pages.push(cur);cur=[];used=0;}cur.push(i);used+=h;});
       if(cur.length)pages.push(cur);
       var sum=function(a){return a.reduce(function(t,i){return t+hs[i];},0);},FLOOR=cap*.4;
       while(pages.length>1){var last=pages[pages.length-1],prev=pages[pages.length-2];
         if(sum(last)>=FLOOR||prev.length<2)break;var m=prev[prev.length-1];if(sum(prev)-hs[m]<FLOOR)break;prev.pop();last.unshift(m);}
+      for(var q=0;q+1<pages.length;q++)while(pages[q].length>1&&blocks[pages[q][pages[q].length-1]].classList.contains('keep')&&sum(pages[q+1])+hs[pages[q][pages[q].length-1]]<=cap)pages[q+1].unshift(pages[q].pop());
       if(pages.length>1){var l=pages[pages.length-1],p=pages[pages.length-2];if(sum(l)<cap*.2&&sum(p)+sum(l)<=cap*1.15){[].push.apply(p,l);pages.pop();}}}
     [].slice.call(viewer.querySelectorAll('.doc-page:not(.is-cover):not(.doc-measure)')).forEach(function(n){n.remove();});
     var total=pages.length+1;
@@ -480,6 +487,101 @@ PAGER_JS = r"""
   window.addEventListener('scroll',track,{passive:true});
 })();
 """
+
+
+def _cond_text(filt: dict) -> str:
+    bits = [f"{ATTR_LABEL[k]} {'/'.join(filt[k])}" for k in (
+        "sex", "age_band", "province", "region_group", "occupation_group", "education_level", "marital_status", "family_group") if filt.get(k)]
+    if filt.get("age_min") is not None or filt.get("age_max") is not None:
+        bits.append(f"만 {filt.get('age_min', 19)}~{filt.get('age_max', 99)}세")
+    return ", ".join(bits)
+
+
+def option_card(label: str, it: dict, r: dict | None, people) -> str:
+    """보기 하나: 비중, 더 많이 고른 사람, 이유, 고른 페르소나의 말."""
+    who = ""
+    traits = [v for v, _g, _b in it["traits"] if not v.startswith("기타")]
+    if traits:
+        who = '<p class="rs-who">이 답이 더 많은 집단: ' + ", ".join(esc(v) for v in traits) + "</p>"
+    body = ""
+    if r:
+        body = '<ul class="rs-why">' + "".join(f"<li>{esc(t)}</li>" for t in r["why"]) + "</ul>"
+        for t, i in zip(r["voices"], it["people"]):
+            body += f'<blockquote class="rs-voice"><p>“{esc(t)}”</p><cite>{esc(reasons.who(people, i))}</cite></blockquote>'
+    p = "0.1% 미만" if 0 < it["p"] < 0.0005 else pct(it["p"])
+    return (f'<section class="rs-card"><header><strong>{esc(label)}</strong><span>{p}</span></header>'
+            f'<div class="rs-bar"><i style="width:{max(it["p"] * 100, 0.3):.1f}%"></i></div>{who}{body}</section>')
+
+
+def build_reason_html(res: dict, why: dict, notes: dict | None = None) -> str:
+    """기본 보고서: 문항마다 보기별 비중과 고른 이유. 01 핵심 → 02 문항별 결과와 이유 → 03 조사 안내."""
+    notes = notes or {}
+    survey, meta, filt = res["survey"], res["meta"], res.get("filters", {})
+    ans, w, people = res["answers"], res["w"], res["people"]
+    title, date, by = survey.get("title") or "설문", meta.get("created", "")[:10], meta.get("base_year")
+    mode = filt.get("mode", "general")
+    mode_txt = "질문지 대상 직업(직업명으로 근사)" if mode == "expert" else "일반 성인"
+    target = (filt.get("expert_label") if mode == "expert" else None) or \
+        ("만 19세 이상 성인 남녀" + (f" ({_cond_text(filt)})" if _cond_text(filt) else ""))
+    info = reasons.build(survey, ans, people, w, meta.get("seed", 0))
+    conf = confidence.assess(survey, people.n == confidence.NATIONAL and not filt.get("quotas"))
+    qmap = {q["id"]: q for q in survey["questions"]}
+    blocks: list[tuple[str, str]] = []
+
+    def push(h, cls=""):
+        blocks.append((cls, h))
+
+    push(section_head("01", "핵심 결과", f"{target} {meta['n']:,}명의 가상 응답입니다."), "keep")
+    push('<div class="pr-warn"><strong>실제 사람의 답이 아닙니다</strong>비율은 응답 규칙으로 계산한 값이고, 이유와 인용문은 그 보기를 고른 페르소나의 '
+         "특징과 다른 답을 보고 AI가 쓴 글입니다. 설문을 하기 전에 반응을 미리 살펴보는 용도이며 논문·정책의 근거로 쓸 수 없습니다.</div>")
+    if notes.get("summary"):
+        push(_summary_items(notes["summary"]), "gap")
+
+    push(section_head("02", "문항별 결과와 이유", "보기마다 고른 비율, 고른 이유, 그 보기를 고른 페르소나의 말을 함께 싣습니다. 많이 고른 보기부터 보여 줍니다."), "gap keep")
+    sec, facts = None, []
+    for q in survey["questions"]:
+        if q.get("no_reason"):
+            facts.append(q)
+            continue
+        if q.get("section") != sec:
+            sec = q.get("section")
+            name = next((x["title"] for x in survey.get("sections", []) if x["id"] == sec), None)
+            if name:
+                push(f'<p class="doc-sec">{esc(name)}</p>', "gap keep")
+        st = stat_question(q, ans, w, people=people)
+        base = f'<p class="pr-base">{esc(ask_text(q, qmap))}에게만 물음 · {st.get("answered", 0):,}명</p>' if q.get("ask_if") else ""
+        multi = '<p class="pr-base">여러 개를 고를 수 있어 합이 100%를 넘습니다.</p>' if q["type"] == "multi" else ""
+        push(f'<h3><b>{esc(_qno(q))}</b> {esc(q["text"])}</h3>{base}{multi}', "gap keep")
+        if q["id"] not in info:
+            push(question_chart(q, st))
+            continue
+        for code, it in sorted(info[q["id"]].items(), key=lambda t: -t[1]["p"]):
+            if it["n"]:
+                push(option_card(it["label"], it, why.get(q["id"], {}).get(code), people))
+
+    push(section_head("03", "조사 안내", "응답자와 계산 방법, 결과를 믿을 수 있는 정도입니다."), "gap keep")
+    cnt = {k: sum(conf[i]["level"] == k for i in info) for k in confidence.LABEL}
+    rel = (f"문항 {len(info)}개 가운데 {cnt['same']}개는 같은 질문의 실제 조사가 있고, {cnt['similar']}개는 비슷한 질문만 있으며, "
+           f"{cnt['none']}개는 견줄 실제 조사가 없습니다. 견줄 조사가 없는 문항의 비율은 인용하지 마십시오.")
+    if mode == "expert":
+        rel = "특정 직업만 고른 결과는 실제 조사와 대조한 적이 없습니다. 비율을 그대로 인용하지 말고, 어떤 이유가 나오는지를 보는 데 쓰십시오."
+    rows = [("응답자", f"{esc(target)}, {meta['n']:,}명"),
+            ("기준 연도", f"{by}년. 인구는 {population.info(by)['label']} 비율" if by else "2024년"),
+            ("비율 계산", "통계청 분포에 맞춘 합성 페르소나에 문항별 응답 규칙을 적용해 한 사람씩 답을 정했습니다."),
+            ("이유 작성", "보기마다 그 보기를 고른 페르소나를 모아 전체보다 많은 집단과 다른 문항의 답을 확인한 뒤 AI가 썼습니다. 이유마다 몇 명인지는 알 수 없어 적지 않았습니다."),
+            ("인용문", "실제로 그 보기를 고른 페르소나의 나이·성별·지역·직업에 맞춰 쓴 가상의 말입니다."),
+            ("신뢰 정도", rel)]
+    if filt.get("quotas"):
+        rows.insert(1, ("직군 비율", esc(", ".join(f"{x.get('label')} {float(x['share']) * 100:.0f}%" for x in filt["quotas"]))))
+    push(dl(rows), "gap")
+    for q in facts:
+        push(f'<h3><b>{esc(_qno(q))}</b> {esc(q["text"])}</h3>', "gap keep")
+        push(question_chart(q, stat_question(q, ans, w, people=people)))
+    csv_b64, csv_n = raw_csv(survey, ans, people, seed=meta.get("seed", 0))
+    push(f'<div class="doc-colophon"><p><strong>kosensus</strong> · {esc(date)} 발행 · 가상 설문 보고서 · 시드 {meta.get("seed")} · {esc(meta.get("version", ""))}</p>'
+         f"<p>{DISCLAIMER}</p><p>데이터: {DATA_SOURCE}</p><p>응답 규칙 참고 자료: {PRIORS_SOURCE}</p>"
+         f'<p class="no-print"><a download="kosensus_sample{csv_n}.csv" href="data:text/csv;base64,{csv_b64}">가상 응답 원자료 CSV 내려받기(무작위 {csv_n:,}명 발췌)</a></p></div>', "gap")
+    return assemble(blocks, title, mode_txt, meta, target, date)
 
 
 def build_html(res: dict, notes: dict | None = None) -> str:
@@ -704,7 +806,10 @@ def build_html(res: dict, notes: dict | None = None) -> str:
          f"<p>{DISCLAIMER}</p><p>데이터: {DATA_SOURCE}</p>"
          f'<p class="no-print"><a download="{fname}" href="data:text/csv;base64,{csv_b64}">가상 응답 원자료 CSV 내려받기(무작위 {csv_n:,}명 발췌)</a></p></div>', "gap")
 
-    # ---------- 조립 ----------
+    return assemble(blocks, title, mode_txt, meta, target, date)
+
+
+def assemble(blocks, title, mode_txt, meta, target, date) -> str:
     foot = esc(f"kosensus · {title}")
     head_title = esc(title)
     badge = "가상 설문"
