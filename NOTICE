@@ -37,5 +37,6 @@ for survey items from:
   loadings (aggregate correlation structure) are included; no microdata is redistributed.
 
 These are used only as reference evidence when Claude writes response rules.
+  국가데이터처(통계청). 고용동향(2024-2026년 11월, 연간 2025).  Employment rates by age, used for base-year weights.
   행정안전부. 주민등록 인구통계(2025년 말, 2026년 11월). https://jumin.mois.go.kr  (Ministry of the Interior and Safety, resident registration population)
 Reports cite these sources. 응답 규칙 참고용 집계 분포이며 보고서에 출처를 표기함.

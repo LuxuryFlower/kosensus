@@ -122,6 +122,24 @@ class SelectorTest(unittest.TestCase):
                     got = w[a & (sx == si) & (ab == ai)].sum() / w[a].sum()
                     self.assertAlmostEqual(got, d[s][ai] / tot, places=5)
 
+    def test_population_education_and_job_changes(self):
+        import population as P
+        a = P._col(POOL, "age") >= 20
+        job, ab = P.job_codes(POOL), P._col(POOL, "age_band")
+        hi = np.isin(P._col(POOL, "education_level"), [POOL.values["education_level"].index(v) for v in ("4년제 대학교", "대학원")])
+        up = []
+        for y in P.YEARS:
+            w = P.pool_weights(POOL, y)
+            up.append(w[a & hi].sum() / w[a].sum())
+            m = a & (ab == 2)  # 40대 취업률은 공식 고용률 변화만큼
+            r0 = (job[m] > 0).mean()
+            em = P._D["employment"]
+            self.assertAlmostEqual(w[m & (job > 0)].sum() / w[m].sum(), r0 + (em[str(y)][2] - em["2024"][2]) / 100, places=4)
+            self.assertGreater(w.sum() ** 2 / (w ** 2).sum() / POOL.n, 0.95)
+            self.assertAlmostEqual(w.mean(), 1.0, places=6)
+        self.assertTrue(up[0] < up[1] < up[2])
+        self.assertIn("province", P.info(2025))
+
     def test_target_year_lets_population_shift_result(self):
         import population as P
         q = {"id": "Q", "section": "S", "type": "single", "text": "t",

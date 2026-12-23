@@ -31,7 +31,7 @@ from stats import group_stats, stat_question  # noqa: E402
 import population as pop
 import selector as sel  # noqa: E402
 
-VERSION = "0.7.0"
+VERSION = "0.7.1"
 
 
 def _load(path):

@@ -2,8 +2,13 @@
 
 2024: 페르소나 원본(주민등록 2024년 말과 0.1%p 안에서 같음). 2025: 행정안전부 2025년 주민등록 인구통계 분석(2025-12-31).
 2026: 행정안전부 주민등록 인구통계 연령별 인구현황(2026년 11월, jumin.mois.go.kr/ageStatMonth.do).
+
+학력과 취업자의 직업 구성은 통계청 사회조사 2023~2026 원자료(MDIS)의 연령대별 비율을 직선으로 다듬은 값이다. 사회조사는 고학력이 많이 잡혀
+수준을 그대로 쓰지 않고, population.py 가 2024 대비 변화율만 페르소나에 곱한다. 원자료를 인자로 주면 다시 계산하고, 안 주면 있던 값을 둔다:
+  python tools/build_population.py 2023=a.csv,2024=b.csv,2025=c.csv,2026=d.csv
 """
 import json
+import sys
 from pathlib import Path
 AGES = ["20대", "30대", "40대", "50대", "60대", "70대 이상"]
 N26 = {"남자": [2833087, 3520663, 3803852, 4315449, 3961981, 2213528 + 832380 + 97994 + 1502],
@@ -39,4 +44,55 @@ out = {"ages": AGES, "years": {
     "2026": {"label": "2026년 11월", "source": SRC + "(2026년 11월, 성·연령·시도)", "sex_age": N26,
              "province": {k: sum(v) for k, v in P26.items()}}}}
 p = Path(__file__).resolve().parents[1] / "kosensus/data/population.json"
+EDU = ["초졸 이하", "중졸", "고졸", "전문대졸", "4년제 이상"]
+JOB = ["관리·전문", "사무", "서비스·판매", "기능·장치조작", "단순노무"]
+JOB_AGES = ["20~39세", "40~59세", "60세 이상"]
+
+
+def trends(files: dict) -> dict:
+    """{연도: CSV} -> 2024·2025·2026 의 연령대별 학력·직업 비율(네 해 직선 추세 위의 값)."""
+    import numpy as np
+    import pandas as pd
+    raw = {"edu": {}, "job": {}}
+    for y, f in files.items():
+        d = pd.read_csv(f, encoding="cp949", low_memory=False)
+        n = lambda c: pd.to_numeric(d[c], errors="coerce").values  # noqa: E731
+        a, w, e, act, o = n("만연령"), n("가구원가중값"), n("교육정도코드"), n("지난1주간경제활동여부"), n("직업대분류코드")
+        ed = np.select([e <= 1, e == 2, e == 3, e == 4, e >= 5], range(5), -1)
+        jb = np.select([act != 1, o <= 2, o == 3, (o == 4) | (o == 5), (o == 7) | (o == 8), o == 9], [-1, 0, 1, 2, 3, 4], -1)  # 취업자만, 농림어업·군인 제외
+        for key, x, k, bands in (("edu", ed, 5, [(20, 29), (30, 39), (40, 49), (50, 59), (60, 69), (70, 200)]),
+                                 ("job", jb, 5, [(20, 39), (40, 59), (60, 200)])):
+            t = []
+            for lo, hi in bands:
+                m = (a >= lo) & (a <= hi) & (x >= 0)
+                c = np.bincount(x[m], weights=w[m], minlength=k)
+                t.append(c / c.sum())
+            raw[key][y] = np.array(t)
+    ys = np.array(sorted(files), float)
+    out = {}
+    for key, r in raw.items():
+        Y = np.array([r[int(y)] for y in ys])
+        slope = np.tensordot(ys - ys.mean(), Y, 1) / ((ys - ys.mean()) ** 2).sum()
+        out[key] = {}
+        for y in (2024, 2025, 2026):
+            v = np.clip(Y.mean(0) + slope * (y - ys.mean()), 1e-4, None)
+            out[key][str(y)] = np.round(v / v.sum(1, keepdims=True), 5).tolist()
+    return out
+
+
+# 시도: 2024년 말(페르소나 원본, 20세 이상 %) 와 2026년 11월 사이를 날짜 비례(12/23)로 채운 2025년 말
+P24 = {"서울": 18.55, "전남광주": 6.20, "부산": 6.54, "대구": 4.70, "인천": 5.90, "대전": 2.86, "울산": 2.13, "세종": 0.69, "경기": 26.19,
+       "강원": 3.02, "충북": 3.13, "충남": 4.14, "전북": 3.42, "경북": 5.03, "경남": 6.24, "제주": 1.27}
+q = {k: 100 * sum(v) / sum(T26) for k, v in P26.items()}
+out["years"]["2025"]["province"] = {k: round(P24[k] + 12 / 23 * (q[k] - P24[k]), 4) for k in P26}
+out["years"]["2025"]["source"] = SRC + " 분석(2025-12-31, 성·연령), 시도는 2024년 말과 2026년 11월 사이를 채운 값"
+# 고용률(%): 국가데이터처 고용동향, 11월끼리 비교. 20대만 연간(2024·2025)이고 2026 은 청년층(15~29세) 11월 변화(-1.1%p)를 썼다
+EMP = {"ages": ["20대", "30대", "40대", "50대", "60세 이상"], "source": "국가데이터처 고용동향(2024·2025·2026년 11월, 20대는 연간)",
+       "2024": [61.0, 80.7, 79.5, 77.5, 47.3], "2025": [60.2, 80.9, 80.7, 78.0, 47.9], "2026": [59.1, 82.0, 81.2, 78.8, 47.3]}
+if len(sys.argv) > 1:
+    out["change"] = {"source": "통계청 사회조사 2023~2026 원자료(MDIS). 2024 대비 변화율만 사용", "edu_levels": EDU, "jobs": JOB,
+                     "job_ages": JOB_AGES, **trends({int(x.split("=")[0]): x.split("=")[1] for x in sys.argv[1].split(",")})}
+elif p.exists():
+    out["change"] = json.loads(p.read_text(encoding="utf-8")).get("change")
+out["employment"] = EMP
 p.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8"); print("OK", p)
