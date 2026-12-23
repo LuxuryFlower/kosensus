@@ -15,6 +15,7 @@ from collections import OrderedDict
 
 import numpy as np
 
+import confidence
 from stats import group_stats, stat_question  # noqa: F401
 
 ATTR_LABEL = {"sex": "성별", "age_band": "연령대", "province": "시도", "region_group": "권역",
@@ -186,6 +187,24 @@ def bar_chart(items: list[tuple[str, int, float]], peak: float | None = None) ->
 def section_head(number: str, title: str, lead: str) -> str:
     return (f'<p class="doc-label">{number} / {esc(title)}</p><h2>{esc(title)}</h2>'
             f'<p class="doc-summary-lead">{esc(lead)}</p>')
+
+
+def confidence_line(q: dict, st: dict, c: dict | None) -> str:
+    """문항 아래 한 줄: 실제로 조사하면 나올 90% 범위 또는 판단 보류."""
+    if not c or not st.get("answered"):
+        return ""
+    lab = confidence.LABEL[c["level"]]
+    if c["q"] is None:
+        return f'<p class="pr-stat-line"><strong>{lab}</strong> · {esc(c["why"])}. 비율을 그대로 인용하지 마십시오.</p>'
+    if q["type"] == "likert":
+        k = max(st["points"], key=lambda x: st["dist"][x])
+        name, p = q["scale"].get("labels", {}).get(str(k), str(k)), st["dist"][k] / (st["n"] + st["dk_n"])
+    else:
+        code, v = max(st["props"].items(), key=lambda kv: kv[1]["p"])
+        name, p = {int(o["code"]): o["label"] for o in q["options"]}[int(code)], v["p"]
+    lo, hi = confidence.interval(p, c["q"])
+    return (f'<p class="pr-stat-line"><strong>{lab}</strong> · 실제로 조사하면 ‘{esc(name)}’는 '
+            f'{lo * 100:.0f}~{hi * 100:.0f}%로 예상(90% 범위) · {esc(c["why"])}</p>')
 
 
 def dl(items: list[tuple[str, str]]) -> str:
@@ -445,6 +464,8 @@ def build_html(res: dict, notes: dict | None = None) -> str:
     CENSUS = meta.get("census", True)
     filt = res.get("filters", {})
     stats = {q["id"]: stat_question(q, ans, w, people=people) for q in survey["questions"]}
+    national = people.n == confidence.NATIONAL or (not CENSUS and meta.get("pool_n") == confidence.NATIONAL)
+    conf_by_q = confidence.assess(survey, national and not filt.get("quotas"))
     attrs = meta.get("breakdown") or default_breakdown(filt)
     qnotes = notes.get("questions", {})
     snotes = notes.get("sections", {})
@@ -550,6 +571,12 @@ def build_html(res: dict, notes: dict | None = None) -> str:
                  f'<p>{esc(ins.get("body", ""))}</p>'
                  + (f'<p class="pr-insight-evidence">근거 문항 · {esc(", ".join(map(str, ev)))}</p>' if ev else "")
                  + "</article>")
+    cnt = {k: sum(c["level"] == k for c in conf_by_q.values()) for k in confidence.LABEL}
+    push("<h3>결과를 얼마나 믿을 수 있나</h3>" + dl([
+        ("근거 강함", f"{cnt['same']}문항. 같은 질문의 실제 조사 결과가 있습니다."),
+        ("근거 보통", f"{cnt['similar']}문항. 비슷한 질문의 실제 조사만 있어 예상 범위가 넓습니다."),
+        ("판단 보류", f"{cnt['none']}문항. 견줄 실제 조사가 없어 오차를 말할 수 없습니다. 실제 조사로 확인이 필요합니다."),
+    ]), "gap keep")
     checks = pretest_checks(survey, stats, meta["n"]) + list(notes.get("pretest", []))
     push("<h3>예비조사 문항 점검</h3>" + base_note("가상 응답 기준", meta["n"], "자동 점검 + 검토 의견"), "gap keep")
     if checks:
@@ -584,6 +611,7 @@ def build_html(res: dict, notes: dict | None = None) -> str:
                 + base_note(target_q, st["answered"], TYPE_LABEL[q["type"]], unit)
                 + (f"<p>{esc(interp)}</p>" if interp else "")
                 + question_chart(q, st)
+                + confidence_line(q, st, conf_by_q.get(q["id"]))
                 + (f'<p class="pr-practical"><strong>주목할 점</strong>{esc(notable)}</p>' if notable else "")
                 + "</section>")
         push(body, "gap")
@@ -623,6 +651,7 @@ def build_html(res: dict, notes: dict | None = None) -> str:
         ("응답 생성", "Claude 가 문항마다 응답 규칙을 정하고, 스크립트가 각 페르소나에 계산으로 적용했습니다. 응답 생성 단계에서는 AI 를 부르지 않으며, 같은 설문·조건·시드면 같은 결과가 나옵니다."),
         ("오차", "조건 해당자 전원이 응답한 전수 결과라 표본오차가 없습니다. 결과의 불확실성은 응답 규칙(추정)에서 옵니다." if CENSUS
          else "95% 정규근사 신뢰구간. 가상 표본 안의 흔들림만 나타내며 실제 모집단 추정 오차가 아닙니다."),
+        ("예상 오차", "문항 아래의 90% 범위는 실제 조사 자료로 정했습니다. 같은 질문은 이전 조사와 다음 조사의 차이, 비슷한 질문은 정답을 가린 시험의 오차에서 구했습니다. 전국 성인 전체 비율에만 해당하고 집단별 값에는 적용되지 않습니다."),
         ("집단 차이 표시", "척도 평균 0.3점 이상, 선택 비율 10%p 이상 차이 나는 집단 비교만 03 장에 싣습니다(유의성 검정 아님)."),
         ("한계", "응답 규칙은 공개 통계와 상식에 기댄 추정입니다. 페르소나는 만 19세 이상 일반 성인 합성 인구로, 소속·경력·담당 업무 정보가 없습니다."),
         ("데이터 출처", f'{DATA_SOURCE}, <a href="https://huggingface.co/datasets/nvidia/Nemotron-Personas-Korea">huggingface.co/datasets/nvidia/Nemotron-Personas-Korea</a>'),

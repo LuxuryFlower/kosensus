@@ -264,6 +264,28 @@ class FactorAndGroupTargetTest(unittest.TestCase):
         self.assertLess(abs(r("Q2", "Q3")), 0.05)
         self.assertGreater(r("Q2", "Q4"), 0.3)
 
+    def test_retrieval_ignores_generic_scale_labels(self):
+        from priors import Priors
+        lab = ["전혀 그렇지 않다", "그렇지 않다", "보통이다", "그렇다", "매우 그렇다"]
+        P = Priors()
+        top = [it["t"] for _, it in P.search("나는 요즘 행복하다", lab, 5)]
+        self.assertTrue(all("행복" in t for t in top), top)
+        q = {"text": "우리 사회에서 법원을 신뢰한다", "priors_query": "기관별 신뢰 정도 - 법원"}
+        self.assertIn("법원", P.search_question(q, lab, 5)[0][1]["t"])
+
+    def test_confidence_levels(self):
+        import confidence
+        from priors import Priors
+        it = next(i for i in Priors().items if i["src"] == "사회통합실태조사" and i["y"] == 2025 and i["t"] == "정치 관심도")
+        same = {"id": "A", "type": "single", "text": it["t"], "options": [{"code": i + 1, "label": o} for i, o in enumerate(it["o"])]}
+        odd = {**same, "id": "B", "text": "ZXQ-9 펌웨어 갱신 주기"}
+        s = {"year": 2026, "questions": [same, odd]}
+        c = confidence.assess(s)
+        self.assertEqual((c["A"]["level"], c["B"]["level"]), ("same", "none"))
+        self.assertEqual(confidence.assess(s, national=False)["A"]["level"], "none")
+        lo, hi = confidence.interval(0.5, c["A"]["q"])
+        self.assertAlmostEqual(hi - lo, 0.144, places=3)
+
     def test_group_targets_likert_and_single(self):
         q1 = {"id": "Q1", "type": "likert", "text": "t", "section": "S", "scale": AGREE,
               "rubric": {"target": {"1": 0.2, "2": 0.2, "3": 0.2, "4": 0.2, "5": 0.2},

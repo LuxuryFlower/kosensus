@@ -30,7 +30,7 @@ from engine import PersonaArrays, select_np, simulate_all  # noqa: E402
 from stats import group_stats, stat_question  # noqa: E402
 import selector as sel  # noqa: E402
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 
 
 def _load(path):

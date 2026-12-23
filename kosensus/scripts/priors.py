@@ -47,19 +47,43 @@ class Priors:
         p = Path(path) if path else DEFAULT
         self.data = json.loads(lzma.decompress(p.read_bytes()).decode("utf-8"))
         self.items = self.data["items"]
-        docs = [ngram_vec(it["t"] + " " + " ".join(it["o"])) for it in self.items]
+        self.idf, self.vecs = self._index([it["t"] for it in self.items])
+        self.oidf, self.ovecs = self._index([" ".join(it["o"]) for it in self.items])
+
+    @staticmethod
+    def _index(texts: list[str]):
+        docs = [ngram_vec(t) for t in texts]
         df: dict = {}
         for d in docs:
             for g in d:
                 df[g] = df.get(g, 0) + 1
         n = len(docs)
-        self.idf = {g: math.log((n + 1) / (c + 1)) + 1.0 for g, c in df.items()}
-        self.vecs = [{g: c * self.idf[g] for g, c in d.items()} for d in docs]
+        idf = {g: math.log((n + 1) / (c + 1)) + 1.0 for g, c in df.items()}
+        return idf, [{g: c * idf[g] for g, c in d.items()} for d in docs]
+
+    def text_vec(self, text: str) -> dict:
+        return ngram_vec(text, self.idf)
 
     def search(self, text: str, options=None, k: int = 5, min_sim: float = 0.08) -> list[tuple[float, dict]]:
-        q = ngram_vec(text + " " + " ".join(options or []), self.idf)
-        scored = sorted(((cosine(q, v), it) for v, it in zip(self.vecs, self.items)), key=lambda x: -x[0])
+        """질문 글자 85% + 보기 글자 15%. 합쳐서 재면 '매우 그렇다' 같은 흔한 보기만 겹쳐도 무관한 문항이 위로 온다."""
+        q, o = self.text_vec(text), ngram_vec(" ".join(options or []), self.oidf)
+        wo = 0.15 if options else 0.0
+        scored = []
+        for v, ov, it in zip(self.vecs, self.ovecs, self.items):
+            s = cosine(q, v)
+            scored.append(((1 - wo) * s + (wo * cosine(o, ov) if wo and s > 0 else 0.0), it))
+        scored.sort(key=lambda x: -x[0])
         return [(s, it) for s, it in scored[:k] if s >= min_sim]
+
+
+    def search_question(self, q: dict, options, k: int) -> list[tuple[float, dict]]:
+        """질문 글자와 검색어(priors_query, 있으면) 가운데 더 가까운 쪽으로 찾는다."""
+        best: dict = {}
+        for text in (q.get("text", ""), q.get("priors_query")):
+            for s, it in self.search(text, options, k) if text else []:
+                if s > best.get(id(it), (0.0, None))[0]:
+                    best[id(it)] = (s, it)
+        return sorted(best.values(), key=lambda x: -x[0])[:k]
 
 
 def overall(it: dict) -> list[float]:
@@ -150,7 +174,7 @@ def report(survey: dict, path=None, k: int = 6) -> str:
             continue
         opts = [str(x) for x in (q.get("scale", {}).get("labels", {}) or {}).values()] or \
                [o["label"] for o in q.get("options", [])]
-        hits = P.search(q.get("text", ""), opts, k * 12)
+        hits = P.search_question(q, opts, k * 12)
         out.append(f"[{q['id']}] {q.get('text', '')}")
         if not hits:
             out.append("  (비슷한 실측 문항 없음: 일반 지식으로 정하고 basis 에 그렇게 적는다)")
